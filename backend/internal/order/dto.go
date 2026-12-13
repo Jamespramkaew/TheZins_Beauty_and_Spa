@@ -6,10 +6,11 @@ import "github.com/shopspring/decimal"
 // ไม่มี branch_id, order_no, unit_price เพราะ server เป็นคนกำหนดเอง
 type CreateOrder struct {
 	CustomerID string          `json:"customer_id"`
-	OrderDate  *string         `json:"order_date"` // YYYY-MM-DD ไม่ส่ง = วันนี้ (เวลาไทย)
-	Source     *string         `json:"source"`     // phone / walk-in / page ไม่ส่ง = ไม่ทราบ
-	Items      []CreateItem    `json:"items"`      // ต้องมีอย่างน้อย 1 รายการ
-	Payments   []CreatePayment `json:"payments"`   // ไม่ส่งก็ได้ = ยังไม่จ่าย
+	EmployeeID string          `json:"employee_id"` // พนักงานที่ขาย (บังคับ) ต้อง active และอยู่สาขาเดียวกับบิล
+	OrderDate  *string         `json:"order_date"`  // YYYY-MM-DD ไม่ส่ง = วันนี้ (เวลาไทย)
+	Source     *string         `json:"source"`      // phone / walk-in / page ไม่ส่ง = ไม่ทราบ
+	Items      []CreateItem    `json:"items"`       // ต้องมีอย่างน้อย 1 รายการ
+	Payments   []CreatePayment `json:"payments"`    // ไม่ส่งก็ได้ = ยังไม่จ่าย
 }
 
 // CreateItem รายการ 1 บรรทัดในบิล
