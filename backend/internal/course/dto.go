@@ -31,9 +31,9 @@ type CourseItemRequest struct {
 // UpdateCourseRequest รับ body ของ PATCH /api/courses/:id
 // pointer = nil คือไม่ได้ส่งมา ไม่ต้องแก้
 type UpdateCourseRequest struct {
-	Name        *string          `json:"name"`
-	Price       *decimal.Decimal `json:"price"`
-	MaxSession  *int             `json:"max_session"`
+	Name       *string          `json:"name"`
+	Price      *decimal.Decimal `json:"price"`
+	MaxSession *int             `json:"max_session"`
 	// รับดิบไว้แปลงใน service เพื่อแยก 3 กรณี: ไม่ส่งมา (nil), ส่ง null (ล้างเป็นไม่หมดอายุ), ส่งตัวเลข
 	ValidDay    json.RawMessage  `json:"valid_day"`
 	ServiceComm *decimal.Decimal `json:"service_comm"`
