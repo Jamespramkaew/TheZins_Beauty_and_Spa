@@ -10,6 +10,7 @@ import { useQuery } from '../../hooks/useQuery'
 import { useToast } from '../../hooks/useToast'
 import { toISODate } from '../../utils/date'
 import { roundMoney, toNumber } from '../../utils/number'
+import { useEmployees } from '../stocks/useBranchData'
 import BillPanel from './components/BillPanel'
 import CatalogPanel from './components/CatalogPanel'
 import CustomerPicker from './components/CustomerPicker'
@@ -50,6 +51,7 @@ function SellPage() {
   const [payment, setPayment] = useState(EMPTY_PAYMENT)
   const [orderDate, setOrderDate] = useState(today)
   const [source, setSource] = useState('')
+  const [employeeId, setEmployeeId] = useState('') // who sold it — required, stock_logs records this person
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState(null) // { line, message }
   const [created, setCreated] = useState(null)
@@ -58,6 +60,7 @@ function SellPage() {
   const customerQuery = useQuery(fetchCustomer, { id: customerId }, { enabled: isBranch && Boolean(customerId) })
   const courses = useQuery(fetchActiveCourses, {}, { enabled: isBranch })
   const stocks = useQuery(fetchSellableStocks, {}, { enabled: isBranch })
+  const { employees, status: employeeStatus } = useEmployees(isBranch ? user.branch_id : null, false)
 
   // Admin can't create orders (POST /orders is branch only) — say so instead of a form that would fail
   if (!isBranch) {
@@ -131,6 +134,10 @@ function SellPage() {
   })
 
   const submit = async () => {
+    if (!employeeId) {
+      setError({ line: null, message: 'กรุณาเลือกพนักงานที่ขาย' })
+      return
+    }
     if (!linesValid || !amountValid) {
       setError({ line: null, message: 'แก้ไขจุดที่มีข้อความสีแดงก่อน แล้วกดยืนยันอีกครั้ง' })
       return
@@ -140,6 +147,7 @@ function SellPage() {
     try {
       const response = await orderApi.create({
         customer_id: customerId,
+        employee_id: employeeId,
         order_date: orderDate,
         source: source || undefined,
         items: lines.map((line) => ({
@@ -206,6 +214,28 @@ function SellPage() {
         <h1 className="text-[28px] font-bold tracking-tight text-ink">ขาย</h1>
         <p className="mt-1 text-sm text-muted">เลือกคอร์สหรือสินค้า แล้วเพิ่มลงบิลทางขวา · ราคาตามที่ตั้งไว้ในระบบ</p>
       </div>
+
+      <label className="block max-w-sm text-sm font-medium text-ink">
+        พนักงานที่ขาย
+        <select
+          value={employeeId}
+          onChange={(event) => {
+            setError(null)
+            setEmployeeId(event.target.value)
+          }}
+          disabled={employeeStatus !== 'ready'}
+          className="mt-1 h-10 w-full rounded-control border border-line-strong bg-white px-2 text-sm text-ink focus:ring-3 focus:ring-chart/10 focus:outline-none"
+        >
+          <option value="">
+            {employeeStatus === 'loading' ? 'กำลังโหลด…' : employeeStatus === 'error' ? 'โหลดรายชื่อพนักงานไม่สำเร็จ' : employees.length ? 'เลือกพนักงาน' : 'ไม่มีพนักงานในสาขานี้'}
+          </option>
+          {employees.map((employee) => (
+            <option key={employee.id} value={employee.id}>
+              {employee.name}
+            </option>
+          ))}
+        </select>
+      </label>
 
       <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_420px]">
         <CatalogPanel

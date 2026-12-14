@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"backend/internal/models"
+	"backend/package"
 
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
@@ -19,7 +21,8 @@ type Repository interface {
 	CustomerExists(ctx context.Context, id string) (bool, error)
 	FindCourses(ctx context.Context, ids []string) (map[string]models.Course, error)
 	FindStocks(ctx context.Context, ids []string) (map[string]models.Stock, error)
-	Create(ctx context.Context, yymm string, order *models.Order, items []models.OrderItem, payments []models.Payment) error
+	FindEmployee(ctx context.Context, id string) (*models.Employee, error)
+	Create(ctx context.Context, yymm, employeeID string, order *models.Order, items []models.OrderItem, payments []models.Payment) error
 	List(ctx context.Context, f ListFilter) ([]OrderRow, int64, error)
 	GetByID(ctx context.Context, id string) (*models.Order, []models.OrderItem, []models.Payment, error)
 	AddPayment(ctx context.Context, orderID string, payment *models.Payment) error
@@ -94,10 +97,24 @@ func (r *repository) FindStocks(ctx context.Context, ids []string) (map[string]m
 	return result, nil
 }
 
+// FindEmployee ดึงพนักงานตาม id (ไม่เจอ = nil, nil)
+func (r *repository) FindEmployee(ctx context.Context, id string) (*models.Employee, error) {
+	var e models.Employee
+	err := r.db.WithContext(ctx).First(&e, "id = ?", id).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &e, nil
+}
+
 // Create บันทึกบิล + รายการ + การจ่าย ใน transaction เดียว และออกเลขบิลให้
+// รายการสินค้าทุกบรรทัดถูกหักสต็อก (stock_logs ชนิด sale) โดยพนักงาน employeeID
 // เลขบิล = รหัสสาขา-YYMM-เลขรัน 4 หลักของสาขานั้นในเดือนนั้น เช่น S1-2610-0001
 // อะไรผิดกลางทาง ทุกอย่างถูกยกเลิก (rollback) ไม่มีบิลครึ่งๆ กลางๆ ค้างในฐานข้อมูล
-func (r *repository) Create(ctx context.Context, yymm string, order *models.Order, items []models.OrderItem, payments []models.Payment) error {
+func (r *repository) Create(ctx context.Context, yymm, employeeID string, order *models.Order, items []models.OrderItem, payments []models.Payment) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// 1) ล็อกแถวสาขา (SELECT ... FOR UPDATE)
 		// คนอื่นที่ออกบิลสาขาเดียวกันพร้อมกันต้องรอจนเรา commit เลขจึงไม่ซ้ำ
@@ -136,6 +153,11 @@ func (r *repository) Create(ctx context.Context, yymm string, order *models.Orde
 			return err
 		}
 
+		// 4.5) หักสต็อกสินค้าที่ขาย (ต้องได้ order_items.id จากขั้น 4 ก่อน)
+		if err := deductSoldStock(tx, order.BranchID, employeeID, items); err != nil {
+			return err
+		}
+
 		// 5) บันทึกการจ่าย (ถ้ามี)
 		if len(payments) > 0 {
 			for i := range payments {
@@ -148,6 +170,62 @@ func (r *repository) Create(ctx context.Context, yymm string, order *models.Orde
 
 		return nil // return nil = commit
 	})
+}
+
+// deductSoldStock ลง stock_logs ชนิด sale 1 แถวต่อรายการสินค้า 1 บรรทัด
+// ล็อกแถวสินค้า (stocks) ก่อนเช็กยอด เพราะงานอื่นที่หักสต็อก (โอน ของเสีย ใช้ในบริการ) ล็อกแถวสินค้าเหมือนกัน
+// ล็อกเรียงตาม stock_id เสมอ บิลสองใบที่ขายสินค้าชุดเดียวกันพร้อมกันจึงไม่ล็อกสลับลำดับจน deadlock
+// สินค้าตัวเดียวกันหลายบรรทัด รวมจำนวนก่อนเช็กยอด
+func deductSoldStock(tx *gorm.DB, branchID, employeeID string, items []models.OrderItem) error {
+	need := map[string]int{}
+	for _, it := range items {
+		if it.ItemType == "stock" && it.StockID != nil {
+			need[*it.StockID] += it.Qty
+		}
+	}
+	if len(need) == 0 {
+		return nil
+	}
+
+	stockIDs := make([]string, 0, len(need))
+	for id := range need {
+		stockIDs = append(stockIDs, id)
+	}
+	sort.Strings(stockIDs)
+
+	for _, id := range stockIDs {
+		var stock models.Stock
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "name").First(&stock, "id = ?", id).Error; err != nil {
+			return err
+		}
+		var available int
+		if err := tx.Model(&models.StockLog{}).
+			Where("stock_id = ? AND branch_id = ?", id, branchID).
+			Select("COALESCE(SUM(qty_change), 0)").Scan(&available).Error; err != nil {
+			return err
+		}
+		if available < need[id] {
+			return _package.NewAppError("insufficient stock", _package.CodeValidation,
+				fmt.Sprintf("insufficient stock: %s available %d, requested %d", stock.Name, available, need[id]))
+		}
+	}
+
+	logs := make([]models.StockLog, 0, len(items))
+	for i := range items {
+		it := &items[i]
+		if it.ItemType != "stock" || it.StockID == nil {
+			continue
+		}
+		logs = append(logs, models.StockLog{
+			StockID:     *it.StockID,
+			BranchID:    branchID,
+			EmployeeID:  employeeID,
+			QtyChange:   -it.Qty,
+			LogType:     "sale",
+			OrderItemID: &it.ID,
+		})
+	}
+	return tx.Create(&logs).Error
 }
 
 // List รายการบิลตามเงื่อนไขทีละหน้า เรียงจากวันขายล่าสุด
