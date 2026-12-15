@@ -119,7 +119,7 @@ func TestOrderCreate_DeductsStock(t *testing.T) {
 	items := []models.OrderItem{stockLine(stock.ID, 2)}
 	require.NoError(t, repo.Create(ctx, "2612", emp.ID, &o, items, nil))
 
-	assert.Equal(t, 9, stockBalance(t, tx, stock.ID, branch.ID), "รับเข้า 10 ขาย 2 ต้องเหลือ 8")
+	assert.Equal(t, 8, stockBalance(t, tx, stock.ID, branch.ID), "รับเข้า 10 ขาย 2 ต้องเหลือ 8")
 
 	logs := saleLogs(t, tx, o.ID)
 	require.Len(t, logs, 1, "สินค้า 1 บรรทัด = stock_logs 1 แถว")
