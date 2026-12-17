@@ -1,4 +1,4 @@
-.PHONY: help run dev build clean test test-integration test-db test-integration-isolated docker-up docker-down migrate migrate-reset seed seed-reset
+.PHONY: help run dev build clean test test-integration test-db test-integration-isolated docker-up docker-down migrate-up migrate-down migrate-status migrate-new seed seed-reset
 
 help: ## Show this help message
 	@echo "Available commands:"
@@ -43,18 +43,18 @@ docker-up: ## Start Docker containers
 docker-down: ## Stop Docker containers
 	docker-compose down
 
-migrate: ## Run database migrations
-	@echo "Running migrations..."
-	@go run cmd/api/main.go
+migrate-up: ## Apply all pending migrations (goose)
+	go run ./cmd/migrate up
 
-migrate-reset: ## Reset and run migrations
-	@echo "Resetting database..."
-	@echo "This will drop all tables and re-run migrations"
-	@read -p "Are you sure? [y/N] " -n 1 -r; \
-	echo; \
-	if [[ $$REPLY =~ ^[Yy]$$ ]]; then \
-		echo "Not implemented yet - add reset logic to your app"; \
-	fi
+migrate-down: ## Roll back the latest migration (goose)
+	go run ./cmd/migrate down
+
+migrate-status: ## Show which migrations are applied / pending
+	go run ./cmd/migrate status
+
+migrate-new: ## Create the next migration file: make migrate-new name=add_xxx
+	@test -n "$(name)" || (echo "usage: make migrate-new name=add_xxx" && exit 1)
+	go run ./cmd/migrate create $(name)
 
 seed: ## Seed database with sample data
 	@echo "Seeding database..."

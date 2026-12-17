@@ -39,7 +39,7 @@ func main() {
 		log.Println("Database reset completed")
 	} else {
 		// Run migrations
-		if err := database.RunMigration(db); err != nil {
+		if err := database.MigrateUp(db); err != nil {
 			log.Fatalf("Failed to run migrations: %v", err)
 		}
 		log.Println("Migrations completed")

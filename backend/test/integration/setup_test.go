@@ -61,10 +61,10 @@ func TestMain(m *testing.M) {
 		log.Fatalf("integration test: เชื่อมต่อ DB %q ไม่ได้ (container รันอยู่ไหม? ลอง make docker-up): %v", dbName, err)
 	}
 
-	// DB ที่ลงท้าย _test เป็นของ test โดยเฉพาะ สร้าง schema ให้เองได้ (AutoMigrate + extra.sql ไม่ลบอะไร)
+	// DB ที่ลงท้าย _test เป็นของ test โดยเฉพาะ สร้าง schema ให้เองได้ (goose รันไฟล์ที่ยังไม่ได้รัน ไม่ลบอะไร)
 	// DB อื่น (เช่น dev) ไม่แตะ schema เด็ดขาด แค่ตรวจว่า migrate ไว้แล้ว
 	if strings.HasSuffix(dbName, "_test") {
-		if err := database.RunMigration(db); err != nil {
+		if err := database.MigrateUp(db); err != nil {
 			log.Fatalf("integration test: migrate DB %q ไม่สำเร็จ: %v", dbName, err)
 		}
 	}

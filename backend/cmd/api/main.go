@@ -44,8 +44,8 @@ func main() {
 	}
 	log.Println("Database connected successfully")
 
-	// Run Migration
-	if err := database.RunMigration(db); err != nil {
+	// Run Migration (goose: รันไฟล์ใน database/migrations ที่ยังไม่ได้รัน)
+	if err := database.MigrateUp(db); err != nil {
 		log.Fatalf("Failed to run migration: %v", err)
 	}
 	log.Println("Database migration completed")
