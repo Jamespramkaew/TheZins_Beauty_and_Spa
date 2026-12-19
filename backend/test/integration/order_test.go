@@ -117,7 +117,7 @@ func TestOrderCreate_DeductsStock(t *testing.T) {
 
 	o := models.Order{CustomerID: customer.ID, BranchID: branch.ID, OrderDate: time.Now()}
 	items := []models.OrderItem{stockLine(stock.ID, 2)}
-	require.NoError(t, repo.Create(ctx, "2612", emp.ID, &o, items, nil))
+	require.NoError(t, repo.Create(ctx, "2612", emp.ID, &o, items, [][]string{{emp.ID}}, nil))
 
 	assert.Equal(t, 8, stockBalance(t, tx, stock.ID, branch.ID), "รับเข้า 10 ขาย 2 ต้องเหลือ 8")
 
@@ -145,7 +145,7 @@ func TestOrderCreate_InsufficientStock(t *testing.T) {
 	o := models.Order{CustomerID: customer.ID, BranchID: branch.ID, OrderDate: time.Now()}
 	items := []models.OrderItem{stockLine(stock.ID, 2)}
 	payments := []models.Payment{{Amount: decimal.NewFromInt(200), Method: "cash"}}
-	err := repo.Create(ctx, "2612", emp.ID, &o, items, payments)
+	err := repo.Create(ctx, "2612", emp.ID, &o, items, [][]string{{emp.ID}}, payments)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "insufficient stock")
 
@@ -176,7 +176,7 @@ func TestOrderCreate_TwoProducts(t *testing.T) {
 
 	o := models.Order{CustomerID: customer.ID, BranchID: branch.ID, OrderDate: time.Now()}
 	items := []models.OrderItem{stockLine(creamA.ID, 1), stockLine(creamB.ID, 3)}
-	require.NoError(t, repo.Create(ctx, "2612", emp.ID, &o, items, nil))
+	require.NoError(t, repo.Create(ctx, "2612", emp.ID, &o, items, [][]string{{emp.ID}, {emp.ID}}, nil))
 
 	logs := saleLogs(t, tx, o.ID)
 	require.Len(t, logs, 2, "สินค้า 2 บรรทัด = stock_logs 2 แถว")
@@ -212,7 +212,7 @@ func TestOrderCreate_WrongBranchEmployee(t *testing.T) {
 	req := order.CreateOrder{
 		CustomerID: customer.ID,
 		EmployeeID: outsider.ID,
-		Items:      []order.CreateItem{{ItemType: "stock", StockID: &stock.ID}},
+		Items:      []order.CreateItem{{ItemType: "stock", StockID: &stock.ID, SellerIDs: []string{emp.ID}}},
 	}
 	_, err := svc.Create(ctx, user, req)
 	require.Error(t, err)
@@ -224,4 +224,142 @@ func TestOrderCreate_WrongBranchEmployee(t *testing.T) {
 	require.NoError(t, tx.Model(&models.Order{}).Where("branch_id = ?", branch.ID).Count(&orders).Error)
 	assert.Zero(t, orders, "ต้องไม่มีบิลเหลือใน orders")
 	assert.Equal(t, 10, stockBalance(t, tx, stock.ID, branch.ID), "ยอดต้องเท่าเดิม")
+}
+
+// ---------- คนขายต่อรายการ (order_item_sellers) ----------
+
+// sellerEnv บิลพร้อมขาย: สาขา ลูกค้า สินค้า 2 ตัว (สต็อกตัวละ 10) และพนักงาน active 3 คนของสาขานี้
+type sellerEnv struct {
+	tx       *gorm.DB
+	svc      order.Service
+	user     *currentuser.CurrentUser
+	branch   models.Branch
+	customer models.Customer
+	stockA   models.Stock
+	stockB   models.Stock
+	empA     models.Employee
+	empB     models.Employee
+	empC     models.Employee
+}
+
+func newSellerEnv(t *testing.T) sellerEnv {
+	t.Helper()
+	tx := newTx(t)
+	e := sellerEnv{tx: tx, svc: order.NewService(order.NewRepository(tx))}
+	e.branch = mkBranch(t, tx)
+	e.customer = mkCustomer(t, tx)
+	e.empA = mkEmployee(t, tx, e.branch.ID, "manager")
+	e.empB = mkEmployee(t, tx, e.branch.ID, "consult")
+	e.empC = mkEmployee(t, tx, e.branch.ID, "TP")
+	e.stockA = mkStock(t, tx, uniqueName("itest-seller-a"))
+	e.stockB = mkStock(t, tx, uniqueName("itest-seller-b"))
+	mkStockLogBy(t, tx, e.stockA.ID, e.branch.ID, e.empA.ID, "receive", 10)
+	mkStockLogBy(t, tx, e.stockB.ID, e.branch.ID, e.empA.ID, "receive", 10)
+	e.user = &currentuser.CurrentUser{ID: "itest", Username: "itest", Role: "branch", BranchID: &e.branch.ID}
+	return e
+}
+
+// request บิล 2 รายการ: สินค้า A ขายโดย sellersA · สินค้า B ขายโดย sellersB (พนักงานระดับบิล = empA)
+func (e sellerEnv) request(sellersA, sellersB []string) order.CreateOrder {
+	return order.CreateOrder{
+		CustomerID: e.customer.ID,
+		EmployeeID: e.empA.ID,
+		Items: []order.CreateItem{
+			{ItemType: "stock", StockID: &e.stockA.ID, SellerIDs: sellersA},
+			{ItemType: "stock", StockID: &e.stockB.ID, SellerIDs: sellersB},
+		},
+	}
+}
+
+// รายการ 1 คนขาย 1 คน · รายการ 2 คนขาย 2 คน → order_item_sellers 3 แถว
+// แต่ละแถวผูกรายการของตัวเอง commission = 0 และ share_percent = null (ยังไม่คิดค่าคอม งาน 12)
+func TestOrderCreate_SavesSellersPerItem(t *testing.T) {
+	e := newSellerEnv(t)
+
+	req := e.request([]string{e.empA.ID}, []string{e.empB.ID, e.empC.ID})
+	detail, err := e.svc.Create(ctx, e.user, req)
+	require.NoError(t, err)
+	require.Len(t, detail.Items, 2)
+
+	// พนักงานเปิดบิลต้องถูกเก็บใน orders.employee_id
+	var saved models.Order
+	require.NoError(t, e.tx.First(&saved, "id = ?", detail.ID).Error)
+	require.NotNil(t, saved.EmployeeID, "orders.employee_id ต้องมีค่า")
+	assert.Equal(t, req.EmployeeID, *saved.EmployeeID, "orders.employee_id ต้องเป็นพนักงานเปิดบิล")
+
+	var rows []models.OrderItemSeller
+	require.NoError(t, e.tx.Where("order_item_id IN ?", []string{detail.Items[0].ID, detail.Items[1].ID}).Find(&rows).Error)
+	require.Len(t, rows, 3, "1 คน + 2 คน = 3 แถว")
+
+	got := map[string][]string{} // order_item_id → employee_id ที่บันทึก
+	for _, r := range rows {
+		got[r.OrderItemID] = append(got[r.OrderItemID], r.EmployeeID)
+		assert.True(t, r.Commission.IsZero(), "commission ต้องเป็น 0 (ยังไม่คิดค่าคอม)")
+		assert.False(t, r.SharePercent.Valid, "share_percent ต้องเป็น null (หารเท่ากัน)")
+		assert.Nil(t, r.PayoutID, "ยังไม่จ่ายค่าคอม")
+	}
+	assert.ElementsMatch(t, []string{e.empA.ID}, got[detail.Items[0].ID], "รายการ 1")
+	assert.ElementsMatch(t, []string{e.empB.ID, e.empC.ID}, got[detail.Items[1].ID], "รายการ 2")
+}
+
+// คนขายผิดกฎ → error 400 ชี้บรรทัดที่ผิด (items[1]) และไม่มีอะไรถูกบันทึกเลย
+// รายการ 1 (items[0]) ถูกต้องเสมอ ผิดเฉพาะรายการ 2 เพื่อเช็กว่า error ชี้บรรทัดถูก
+func TestOrderCreate_RejectsInvalidSellers(t *testing.T) {
+	cases := []struct {
+		name    string
+		sellers func(t *testing.T, e sellerEnv) []string
+	}{
+		{"ไม่ส่ง seller_ids", func(t *testing.T, e sellerEnv) []string { return nil }},
+		{"seller_ids ว่าง", func(t *testing.T, e sellerEnv) []string { return []string{} }},
+		{"3 คน", func(t *testing.T, e sellerEnv) []string { return []string{e.empA.ID, e.empB.ID, e.empC.ID} }},
+		{"คนซ้ำ [A, A]", func(t *testing.T, e sellerEnv) []string { return []string{e.empB.ID, e.empB.ID} }},
+		{"uuid ผิดรูปแบบ", func(t *testing.T, e sellerEnv) []string { return []string{"not-a-uuid"} }},
+		{"ไม่มีพนักงานคนนี้", func(t *testing.T, e sellerEnv) []string {
+			return []string{"00000000-0000-0000-0000-000000000000"}
+		}},
+		{"พนักงานต่างสาขา", func(t *testing.T, e sellerEnv) []string {
+			other := mkBranch(t, e.tx)
+			return []string{mkEmployee(t, e.tx, other.ID, "manager").ID}
+		}},
+		{"พนักงาน is_active = false", func(t *testing.T, e sellerEnv) []string {
+			inactive := mkEmployee(t, e.tx, e.branch.ID, "manager")
+			require.NoError(t, e.tx.Model(&inactive).Update("is_active", false).Error)
+			return []string{inactive.ID}
+		}},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := newSellerEnv(t)
+			bad := c.sellers(t, e)
+
+			_, err := e.svc.Create(ctx, e.user, e.request([]string{e.empA.ID}, bad))
+			require.Error(t, err)
+			var appErr *_package.AppError
+			require.ErrorAs(t, err, &appErr, "ต้องเป็น AppError ไม่ใช่ error ดิบจาก DB (500)")
+			assert.Equal(t, _package.CodeValidation, appErr.Code, "ต้องเป็น error 400")
+			assert.Contains(t, appErr.Detail, "items[1]:", "ต้องชี้บรรทัดที่ผิด (หน้าเว็บใช้ [%d])")
+
+			assertNothingSaved(t, e)
+		})
+	}
+}
+
+// บิลที่ error ต้องไม่ทิ้งอะไรไว้: orders / order_items / stock_logs (sale) / order_item_sellers
+func assertNothingSaved(t *testing.T, e sellerEnv) {
+	t.Helper()
+	var orders, items, logs, sellers int64
+	require.NoError(t, e.tx.Model(&models.Order{}).Where("branch_id = ?", e.branch.ID).Count(&orders).Error)
+	require.NoError(t, e.tx.Model(&models.OrderItem{}).Where("stock_id IN ?", []string{e.stockA.ID, e.stockB.ID}).Count(&items).Error)
+	require.NoError(t, e.tx.Model(&models.StockLog{}).
+		Where("stock_id IN ? AND log_type = ?", []string{e.stockA.ID, e.stockB.ID}, "sale").Count(&logs).Error)
+	require.NoError(t, e.tx.Model(&models.OrderItemSeller{}).
+		Joins("JOIN order_items oi ON oi.id = order_item_sellers.order_item_id").
+		Where("oi.stock_id IN ?", []string{e.stockA.ID, e.stockB.ID}).Count(&sellers).Error)
+	assert.Zero(t, orders, "ต้องไม่มีบิลเหลือใน orders")
+	assert.Zero(t, items, "ต้องไม่มี order_items เหลือ")
+	assert.Zero(t, logs, "ต้องไม่มี stock_logs sale เหลือ")
+	assert.Zero(t, sellers, "ต้องไม่มี order_item_sellers เหลือ")
+	assert.Equal(t, 10, stockBalance(t, e.tx, e.stockA.ID, e.branch.ID), "ยอดสินค้า A ต้องเท่าเดิม")
+	assert.Equal(t, 10, stockBalance(t, e.tx, e.stockB.ID, e.branch.ID), "ยอดสินค้า B ต้องเท่าเดิม")
 }

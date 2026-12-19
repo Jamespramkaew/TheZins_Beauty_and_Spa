@@ -15,11 +15,12 @@ type CreateOrder struct {
 
 // CreateItem รายการ 1 บรรทัดในบิล
 type CreateItem struct {
-	ItemType string          `json:"item_type"` // course หรือ stock
-	CourseID *string         `json:"course_id"` // ต้องมีเมื่อ item_type = course
-	StockID  *string         `json:"stock_id"`  // ต้องมีเมื่อ item_type = stock
-	Qty      *int            `json:"qty"`       // ไม่ส่ง = 1, คอร์สต้องเป็น 1
-	Discount decimal.Decimal `json:"discount"`  // ส่วนลดของทั้งบรรทัด (บาท) ไม่ส่ง = 0
+	ItemType  string          `json:"item_type"`  // course หรือ stock
+	CourseID  *string         `json:"course_id"`  // ต้องมีเมื่อ item_type = course
+	StockID   *string         `json:"stock_id"`   // ต้องมีเมื่อ item_type = stock
+	Qty       *int            `json:"qty"`        // ไม่ส่ง = 1, คอร์สต้องเป็น 1
+	Discount  decimal.Decimal `json:"discount"`   // ส่วนลดของทั้งบรรทัด (บาท) ไม่ส่ง = 0
+	SellerIDs []string        `json:"seller_ids"` // คนขายรายการนี้ 1-2 คน (พนักงาน active ของสาขาบิล) ใช้คิดค่าคอม
 }
 
 // CreatePayment การจ่ายเงินที่จ่ายพร้อมตอนเปิดบิล
