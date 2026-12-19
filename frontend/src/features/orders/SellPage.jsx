@@ -108,7 +108,8 @@ function SellPage() {
 
   const addLine = (line) => {
     setError(null)
-    setLines((current) => [...current, withTotals({ ...line, key: nextKey, discount: '' })])
+    // sellers starts empty on purpose: the cashier must pick who sold each line (no default from employeeId)
+    setLines((current) => [...current, withTotals({ ...line, key: nextKey, discount: '', sellers: ['', ''] })])
     setNextKey((key) => key + 1)
   }
 
@@ -135,7 +136,12 @@ function SellPage() {
 
   const submit = async () => {
     if (!employeeId) {
-      setError({ line: null, message: 'กรุณาเลือกพนักงานที่ขาย' })
+      setError({ line: null, message: 'กรุณาเลือกพนักงานเปิดบิล' })
+      return
+    }
+    const missingSeller = lines.findIndex((line) => !line.sellers[0])
+    if (missingSeller !== -1) {
+      setError({ line: missingSeller, message: 'เลือกคนขายของรายการนี้อย่างน้อย 1 คน' })
       return
     }
     if (!linesValid || !amountValid) {
@@ -154,6 +160,7 @@ function SellPage() {
           item_type: line.type,
           ...(line.type === 'course' ? { course_id: line.id } : { stock_id: line.id, qty: line.qty }),
           discount: line.discount.trim() || '0',
+          seller_ids: line.sellers.filter(Boolean),
         })),
         payments: amountText.trim() === '' ? [] : [{ method: payment.method, amount: amountText.trim(), reference: '' }],
       })
@@ -216,7 +223,7 @@ function SellPage() {
       </div>
 
       <label className="block max-w-sm text-sm font-medium text-ink">
-        พนักงานที่ขาย
+        พนักงานเปิดบิล
         <select
           value={employeeId}
           onChange={(event) => {
@@ -259,6 +266,9 @@ function SellPage() {
           }}
           onQty={(key, qty) => updateLine(key, { qty: Math.max(1, qty) })}
           onDiscount={(key, discount) => updateLine(key, { discount })}
+          employees={employees}
+          employeeStatus={employeeStatus}
+          onSellers={(key, sellers) => updateLine(key, { sellers })}
           totals={totals}
           payment={paymentView}
           onPayment={(patch) => {

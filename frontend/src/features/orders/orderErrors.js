@@ -20,6 +20,10 @@ const CREATE_RULES = [
   [/items\[(\d+)\]: course not found/, () => 'ไม่พบคอร์สนี้แล้ว — นำออกจากบิล'],
   [/items\[(\d+)\]: stock is not for sale/, () => 'สินค้านี้ไม่ได้เปิดขายแล้ว — นำออกจากบิล'],
   [/items\[(\d+)\]: stock not found/, () => 'ไม่พบสินค้านี้แล้ว — นำออกจากบิล'],
+  [/items\[(\d+)\]: each item needs 1-2 sellers/, () => 'เลือกคนขาย 1–2 คน'],
+  [/items\[(\d+)\]: duplicate seller/, () => 'เลือกคนขายซ้ำกัน — เลือกคนละคน'],
+  [/items\[(\d+)\]: seller_ids must be UUIDs/, () => 'คนขายไม่ถูกต้อง — เลือกใหม่'],
+  [/items\[(\d+)\]: seller must be an active employee of this branch/, () => 'คนขายไม่ถูกต้อง หรือไม่ได้อยู่สาขานี้'],
 ]
 
 export function mapCreateOrderError(error) {
