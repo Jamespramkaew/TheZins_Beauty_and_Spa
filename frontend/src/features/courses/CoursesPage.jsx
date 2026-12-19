@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { FiEye, FiGrid, FiList, FiPlus, FiSearch } from 'react-icons/fi'
 import { courseApi } from '../../api/courseApi'
 import { useAuth } from '../../hooks/useAuth'
@@ -9,8 +9,9 @@ import CourseDetailModal from './components/CourseDetailModal'
 import CourseFormModal from './components/CourseFormModal'
 import CourseTable from './components/CourseTable'
 import DeleteCourseDialog from './components/DeleteCourseDialog'
+import FilterGroup from '../../components/ui/FilterGroup'
 import Pagination from '../../components/ui/Pagination'
-import { DEFAULT_CATEGORIES, PAGE_SIZE_OPTIONS } from './courseUtils'
+import { DEFAULT_CATEGORIES, INACTIVE_FILTER, PAGE_SIZE_OPTIONS, categoryLabel, countByCategory } from './courseUtils'
 import { useCourses } from './useCourses'
 
 const VIEWS = [
@@ -24,6 +25,9 @@ function CoursesPage() {
   const toast = useToast()
   const [searchInput, setSearchInput] = useState('')
   const [search, setSearch] = useState('')
+  const [filter, setFilter] = useState('') // '' = all · a category · INACTIVE_FILTER = ปิดขาย
+  const inactiveOnly = filter === INACTIVE_FILTER
+  const category = inactiveOnly ? '' : filter
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(PAGE_SIZE_OPTIONS[0])
   const [view, setView] = useState('table')
@@ -31,7 +35,13 @@ function CoursesPage() {
   const [form, setForm] = useState(null) // { course } — course null = create
   const [deleting, setDeleting] = useState(null)
   const [togglingIds, setTogglingIds] = useState(() => new Set())
-  const { courses, meta, error, loading, loaded, stats, reload, replaceCourse } = useCourses({ search, page, pageSize })
+  const { courses, allCourses, meta, error, loading, loaded, stats, reload, replaceCourse } = useCourses({
+    search,
+    category,
+    active: inactiveOnly ? false : undefined,
+    page,
+    pageSize,
+  })
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -42,12 +52,26 @@ function CoursesPage() {
   }, [searchInput])
 
   const categories = [...new Set([...DEFAULT_CATEGORIES, ...(stats?.categories ?? [])])]
+  const filterOptions = [
+    { value: '', label: 'ทั้งหมด' },
+    ...categories.map((value) => ({ value, label: categoryLabel(value) })),
+    { value: INACTIVE_FILTER, label: 'ปิดขาย' },
+  ]
+  // No badges until every course has loaded, rather than showing wrong numbers
+  const filterCounts = useMemo(() => (allCourses ? countByCategory(allCourses, search) : {}), [allCourses, search])
+
+  const pickFilter = (value) => {
+    setFilter(value)
+    setPage(1)
+  }
 
   const toggleActive = async (course) => {
     setTogglingIds((ids) => new Set(ids).add(course.id))
     try {
       const response = await courseApi.update(course.id, { is_active: !course.is_active })
       replaceCourse(response.data)
+      // Under "ปิดขาย" a course that was just reopened no longer belongs in the list
+      if (inactiveOnly) reload()
       toast.success(response.data.is_active ? 'เปิดขายแล้ว' : 'ปิดขายแล้ว', `“${course.name}”`)
     } catch {
       toast.error('เปลี่ยนสถานะไม่สำเร็จ', 'กรุณาลองใหม่อีกครั้ง')
@@ -132,6 +156,19 @@ function CoursesPage() {
         </div>
       </div>
 
+      {/* Scrolls sideways on narrow screens instead of squeezing the buttons */}
+      <div className="-mx-1 overflow-x-auto px-1 pb-1">
+        <div className="w-max">
+          <FilterGroup
+            label="กรองตามหมวดหมู่หรือสถานะ"
+            options={filterOptions}
+            value={filter}
+            counts={filterCounts}
+            onChange={pickFilter}
+          />
+        </div>
+      </div>
+
       <section aria-busy={loading} className={`transition-opacity ${loading && loaded ? 'opacity-60' : ''}`}>
         {error ? (
           <EmptyState title="โหลดรายการคอร์สไม่สำเร็จ" detail="ตรวจสอบการเชื่อมต่อหรือการเข้าสู่ระบบ แล้วลองอีกครั้ง">
@@ -147,8 +184,16 @@ function CoursesPage() {
           <EmptyState title="กำลังโหลดรายการคอร์ส…" />
         ) : courses.length === 0 ? (
           <EmptyState
-            title={search ? 'ไม่พบคอร์สที่ค้นหา' : 'ยังไม่มีคอร์ส'}
-            detail={search ? `ไม่มีคอร์สที่ชื่อมีคำว่า “${search}”` : canManage ? 'กด “เพิ่มคอร์ส” เพื่อเริ่มต้น' : undefined}
+            title={search || filter ? 'ไม่พบคอร์สที่ค้นหา' : 'ยังไม่มีคอร์ส'}
+            detail={
+              search || filter
+                ? [search && `ชื่อมีคำว่า “${search}”`, category && `หมวด ${categoryLabel(category)}`, inactiveOnly && 'ที่ปิดขาย']
+                    .filter(Boolean)
+                    .join(' · ')
+                : canManage
+                  ? 'กด “เพิ่มคอร์ส” เพื่อเริ่มต้น'
+                  : undefined
+            }
           />
         ) : view === 'card' ? (
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">

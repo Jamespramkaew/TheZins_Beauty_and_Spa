@@ -605,6 +605,61 @@ func slKeys(m map[string]any) []string {
 	return out
 }
 
+// สินค้าตัวสุดท้ายของหน้าต้องแสดงครบทุกสาขา แม้จะเกิน page_size
+func TestStockLog_Quantities_LastProductOfPageShowsEveryBranch(t *testing.T) {
+	tx := newTx(t)
+	svc := slSvc(tx)
+	// ให้มีสาขาที่ใช้งานอยู่ 3 สาขาพอดี ไม่ขึ้นกับข้อมูลใน DB
+	require.NoError(t, tx.Model(&models.Branch{}).Where("is_active").Update("is_active", false).Error)
+	for range 3 {
+		mkBranch(t, tx)
+	}
+	p := uniqueName("itest-q-last")
+	for _, suffix := range []string{"-a", "-b", "-c"} {
+		slStock(t, tx, p+suffix, 0)
+	}
+	// ชื่อซ้ำกับสินค้าที่ลบไปแล้ว: แถวของสองตัวต้องไม่สลับกัน
+	deleted := slStock(t, tx, p+"-d", 0)
+	require.NoError(t, tx.Delete(&models.Stock{}, "id = ?", deleted.ID).Error)
+	slStock(t, tx, p+"-d", 0)
+	slStock(t, tx, p+"-e", 0)
+
+	// 6 สินค้า x 3 สาขา = 18 แถว
+	for _, tt := range []struct {
+		size      int
+		pageSizes []int
+	}{
+		{10, []int{12, 6}},  // แถวที่ 10 เป็นสาขาแรกของสินค้าตัวที่ 4 ต้องแถมอีก 2 แถว
+		{9, []int{9, 9}},    // ตัดพอดีสินค้า ไม่ต้องแถม
+		{4, []int{6, 6, 6}}, // หน้าถัดไปเริ่มที่สินค้าตัวใหม่ และยังได้ครบ page_size
+		{17, []int{18}},     // แถมจนหมด ต้องไม่มีหน้าว่างตามหลัง
+		{1, []int{3, 3, 3, 3, 3, 3}},
+	} {
+		t.Run(strconv.Itoa(tt.size), func(t *testing.T) {
+			var from int64 = 1
+			seen := map[string]bool{}
+			for i, want := range tt.pageSizes {
+				items, meta := slQuantities(t, svc, stocklog.GetAllStockQuantitiesQuery{
+					Search: p, Active: "all", Page: strconv.Itoa(i + 1), PageSize: strconv.Itoa(tt.size),
+				})
+				require.Len(t, items, want, "หน้า %d", i+1)
+				assert.Equal(t, int64(18), meta.Total)
+				assert.Equal(t, len(tt.pageSizes), meta.TotalPages)
+				assert.Equal(t, from, meta.From)
+				from += int64(want)
+				assert.Equal(t, from-1, meta.To)
+				for j := 0; j < len(items); j += 3 {
+					id := items[j].StockID
+					assert.False(t, seen[id], "สินค้าหนึ่งตัวอยู่หน้าเดียว")
+					seen[id] = true
+					assert.Equal(t, []string{id, id}, []string{items[j+1].StockID, items[j+2].StockID}, "3 สาขาต้องอยู่ติดกัน")
+				}
+			}
+			assert.Len(t, seen, 6)
+		})
+	}
+}
+
 func TestStockLog_HTTP_LogsJSONShape(t *testing.T) {
 	tx := newTx(t)
 	s := slStock(t, tx, uniqueName("itest-h-logs"), 0)

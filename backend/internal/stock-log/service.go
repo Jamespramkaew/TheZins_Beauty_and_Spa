@@ -148,7 +148,7 @@ func (s *service) GetAllStockQuantities(ctx context.Context, userRole string, se
 		return nil, noMeta, err
 	}
 
-	items, total, err := s.repository.GetAllStockQuantities(ctx, quantityFilter{
+	items, paging, err := s.repository.GetAllStockQuantities(ctx, quantityFilter{
 		BranchID: branchId,
 		Search:   search,
 		Category: category,
@@ -167,7 +167,15 @@ func (s *service) GetAllStockQuantities(ctx context.Context, userRole string, se
 	if items == nil {
 		items = []StockQuantity{}
 	}
-	return items, _package.NewPageMeta(page, pageSize, total), nil
+
+	// หน้าหนึ่งยาวเกิน page_size ได้ (สินค้าตัวสุดท้ายแสดงครบทุกสาขา) จึงใช้จำนวนหน้าและช่วงแถวจริง
+	meta := _package.NewPageMeta(page, pageSize, paging.Total)
+	meta.TotalPages = paging.TotalPages
+	if len(items) > 0 {
+		meta.From = paging.Before + 1
+		meta.To = paging.Before + int64(len(items))
+	}
+	return items, meta, nil
 }
 
 // parseBoundedInt แปลง query ที่รับมาเป็นข้อความให้เป็นตัวเลข ว่าง = ค่าเริ่มต้น

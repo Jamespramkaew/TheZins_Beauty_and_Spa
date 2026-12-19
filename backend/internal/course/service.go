@@ -36,7 +36,22 @@ func (s *service) GetAllCourse(ctx context.Context, q GetAllCourseQuery) ([]Cour
 	if err != nil {
 		return nil, _package.PageMeta{}, err
 	}
-	courses, total, err := s.repository.GetAllCourse(ctx, strings.TrimSpace(q.Search), page, pageSize)
+	category := strings.TrimSpace(q.Category)
+	// ยาวเกินที่คอลัมน์เก็บได้ (50) ไม่มีทางตรงกับคอร์สไหน ตอบ 400 ให้รู้ว่าส่งค่าผิด
+	if utf8.RuneCountInString(category) > 50 {
+		return nil, _package.PageMeta{}, invalid("category must be at most 50 characters")
+	}
+	var active *bool
+	switch strings.TrimSpace(q.Active) {
+	case "":
+	case "true":
+		active = new(true)
+	case "false":
+		active = new(false)
+	default:
+		return nil, _package.PageMeta{}, invalid("active must be true or false")
+	}
+	courses, total, err := s.repository.GetAllCourse(ctx, strings.TrimSpace(q.Search), category, active, page, pageSize)
 	if err != nil {
 		return nil, _package.PageMeta{}, err
 	}

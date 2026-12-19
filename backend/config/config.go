@@ -32,9 +32,8 @@ type DatabaseConfig struct {
 type AuthenticationJWTConfig struct {
 	JWT_ACCESS_SECRET  string
 	JWT_REFRESH_SECRET string
-	JWT_EXPIRES_IN 	   string
+	JWT_EXPIRES_IN     string
 }
-
 
 // LoadConfig from environment variable
 func LoadConfig() (*Config, error) {
@@ -80,7 +79,6 @@ func getEnv(key, defaultValue string) string {
 	return value
 }
 
-
 func mustGetEnv(key string) string {
 	value := os.Getenv(key)
 	if value == "" {
@@ -88,7 +86,6 @@ func mustGetEnv(key string) string {
 	}
 	return value
 }
-
 
 func (c *Config) GetDatabaseDSN() string {
 	return fmt.Sprintf(
@@ -102,11 +99,9 @@ func (c *Config) GetDatabaseDSN() string {
 	)
 }
 
-
 func (c *Config) IsDevelopment() bool {
 	return c.Server.Environment == "development"
 }
-
 
 func (c *Config) IsProduction() bool {
 	return c.Server.Environment == "production"

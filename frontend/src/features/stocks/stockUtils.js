@@ -2,10 +2,21 @@ import dayjs from 'dayjs'
 import buddhistEra from 'dayjs/plugin/buddhistEra'
 import 'dayjs/locale/th'
 import { FiAlertTriangle, FiClock, FiDownload, FiHome, FiSliders } from 'react-icons/fi'
+import { stockApi } from '../../api/stockApi'
 
 dayjs.extend(buddhistEra)
 
 export const PAGE_SIZE_OPTIONS = [10, 20, 50, 100]
+
+// Stock category: the DB still stores premium / normal; only the name on screen changed.
+// premium → Treatment (used in courses) · normal → Retail (sold at the counter)
+export const STOCK_CATEGORIES = [
+  { value: 'premium', label: 'Treatment' },
+  { value: 'normal', label: 'Retail' },
+]
+
+export const stockCategoryLabel = (category) =>
+  STOCK_CATEGORIES.find((option) => option.value === category)?.label ?? category
 
 export const DEFAULT_QTY_FILTERS = { search: '', category: '', active: 'true', branchId: '', lowStock: false }
 export const DEFAULT_LOG_FILTERS = { preset: '7d', from: '', to: '', stockId: '', logType: '', direction: '', branchId: '' }
@@ -51,6 +62,9 @@ export const toNumber = (value) => {
   const number = Number(value)
   return Number.isFinite(number) ? number : 0
 }
+
+// useQuery fetcher: the stock id travels with the query params
+export const fetchContainers = ({ stockId, ...params }) => stockApi.getContainers(stockId, params)
 
 export const isContainer = (stock) => (stock?.uses_per_unit ?? 1) > 1
 

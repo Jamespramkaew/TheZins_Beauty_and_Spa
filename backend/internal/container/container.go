@@ -11,6 +11,7 @@ import (
 	"backend/internal/employee"
 	"backend/internal/order"
 	"backend/internal/stock"
+	stockcontainer "backend/internal/stock-container"
 	stocklog "backend/internal/stock-log"
 
 	"gorm.io/gorm"
@@ -20,14 +21,15 @@ type Container struct {
 	DB *gorm.DB
 
 	// Handlers
-	AuthHandler     *authentication.Handler
-	CustomerHandler *customer.Handler
-	OrderHandler    *order.Handler
-	StockHandler    *stock.Handler
-	StockLogHandler *stocklog.Handler
-	CourseHandler   *course.Handler
-	BranchHandler   *branch.Handler
-	EmployeeHandler *employee.Handler
+	AuthHandler           *authentication.Handler
+	CustomerHandler       *customer.Handler
+	OrderHandler          *order.Handler
+	StockHandler          *stock.Handler
+	StockLogHandler       *stocklog.Handler
+	StockContainerHandler *stockcontainer.Handler
+	CourseHandler         *course.Handler
+	BranchHandler         *branch.Handler
+	EmployeeHandler       *employee.Handler
 }
 
 func NewContainer(db *gorm.DB, cfg *config.Config) *Container {
@@ -62,21 +64,27 @@ func NewContainer(db *gorm.DB, cfg *config.Config) *Container {
 	stockLogService := stocklog.NewService(stockLogRepository, stockRepository, branchRepository, employeeRepository)
 	stockLogHandler := stocklog.NewHandler(stockLogService)
 
+	// Initialize Stock Container Module (เปิด/ปิดกระปุก)
+	stockContainerRepository := stockcontainer.NewRepository(db)
+	stockContainerService := stockcontainer.NewService(stockContainerRepository, stockRepository, branchRepository, employeeRepository)
+	stockContainerHandler := stockcontainer.NewHandler(stockContainerService)
+
 	// Initialize Course Module
 	courseRepository := course.NewRepository(db)
 	courseService := course.NewService(courseRepository)
 	courseHandler := course.NewHandler(courseService)
 
 	return &Container{
-		DB:              db,
-		AuthHandler:     authHandler,
-		CustomerHandler: customerHandler,
-		OrderHandler:    orderHandler,
-		StockHandler:    stockHandler,
-		StockLogHandler: stockLogHandler,
-		CourseHandler:   courseHandler,
-		BranchHandler:   branchHandler,
-		EmployeeHandler: employeeHandler,
+		DB:                    db,
+		AuthHandler:           authHandler,
+		CustomerHandler:       customerHandler,
+		OrderHandler:          orderHandler,
+		StockHandler:          stockHandler,
+		StockLogHandler:       stockLogHandler,
+		StockContainerHandler: stockContainerHandler,
+		CourseHandler:         courseHandler,
+		BranchHandler:         branchHandler,
+		EmployeeHandler:       employeeHandler,
 	}
 }
 

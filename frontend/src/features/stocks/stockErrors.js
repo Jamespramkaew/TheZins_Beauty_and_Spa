@@ -10,6 +10,7 @@ const RULES = [
   [/employee is not active/, 'employee_id', () => 'พนักงานคนนี้ถูกปิดใช้งานแล้ว — เลือกคนอื่น'],
   [/employee does not belong/, 'employee_id', () => 'พนักงานคนนี้ไม่ได้อยู่สาขาที่เลือก'],
   [/employee_id (not found|is required|must be)/, 'employee_id', () => 'กรุณาเลือกพนักงานที่ทำรายการ'],
+  [/stock is not active/, 'stock_id', () => 'สินค้านี้ถูกปิดใช้งานอยู่'],
   [/stock_id (not found|is required|must be)/, 'stock_id', () => 'ไม่พบสินค้านี้ในระบบแล้ว — เลือกสินค้าอื่น'],
   [/origin and destination branch must be different/, 'to_branch_id', () => 'สาขาปลายทางต้องไม่ใช่สาขาต้นทาง'],
   [/destination branch/, 'to_branch_id', () => 'สาขาปลายทางนี้ใช้งานไม่ได้แล้ว'],

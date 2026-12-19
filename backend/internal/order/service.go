@@ -76,6 +76,18 @@ func (s *service) Create(ctx context.Context, user *currentuser.CurrentUser, req
 		return nil, invalid("customer not found")
 	}
 
+	// 2.5) พนักงานที่ขาย: ต้องมีจริง active และอยู่สาขาเดียวกับบิล (ค่ามาจาก client จึงต้องตรวจ)
+	if !uuidPattern.MatchString(req.EmployeeID) {
+		return nil, invalid("employee_id is required")
+	}
+	emp, err := s.repository.FindEmployee(ctx, req.EmployeeID)
+	if err != nil {
+		return nil, err
+	}
+	if emp == nil || !emp.IsActive || emp.BranchID != *user.BranchID {
+		return nil, invalid("employee must be an active employee of this branch")
+	}
+
 	// 3) วันที่ขาย: ไม่ส่งมา = วันนี้, ย้อนหลังได้, ห้ามเป็นวันในอนาคต
 	orderDate := today
 	if req.OrderDate != nil && strings.TrimSpace(*req.OrderDate) != "" {
@@ -204,7 +216,7 @@ func (s *service) Create(ctx context.Context, user *currentuser.CurrentUser, req
 		Source:     source,
 		OrderDate:  orderDate,
 	}
-	if err := s.repository.Create(ctx, now.Format("0601"), &order, items, payments); err != nil {
+	if err := s.repository.Create(ctx, now.Format("0601"), req.EmployeeID, &order, items, payments); err != nil {
 		return nil, err
 	}
 

@@ -1,25 +1,27 @@
 import { useId, useState } from 'react'
-import { FiArchive, FiX } from 'react-icons/fi'
+import { FiArchive, FiPlus, FiX } from 'react-icons/fi'
 import Modal from '../../../components/Modal'
-import { stockApi } from '../../../api/stockApi'
 import { formatNumber } from '../../../utils/format'
-import { CLOSE_REASONS, MAX_PAGE_SIZE, branchColor, daysSince, formatDate } from '../stockUtils'
+import { CLOSE_REASONS, MAX_PAGE_SIZE, branchColor, daysSince, fetchContainers, formatDateTime } from '../stockUtils'
 import { useQuery } from '../../../hooks/useQuery'
-import { filterSelectClass } from './styles'
+import CloseContainerForm from './CloseContainerForm'
+import OpenContainerForm from './OpenContainerForm'
+import { filterSelectClass, outlineButtonClass, primaryButtonClass } from './styles'
 import { BranchDot, LoadError, SegmentedControl } from './ui'
 
-const fetchContainers = ({ stockId, ...params }) => stockApi.getContainers(stockId, params)
-
 // stock: { id, name, uses_per_unit } · branchId: initial branch filter (admin only)
-function ContainersDrawer({ isAdmin, branches, stock, branchId: initialBranchId, onClose }) {
+// onStockChanged: opening a container takes one unit out of stock, so the page behind must reload
+function ContainersDrawer({ isAdmin, branches, ownBranch, stock, branchId: initialBranchId, onClose, onStockChanged }) {
   const titleId = useId()
   const [status, setStatus] = useState('open')
   const [branchId, setBranchId] = useState(isAdmin ? (initialBranchId ?? '') : '')
+  const [opening, setOpening] = useState(false)
+  const [refreshKey, setRefreshKey] = useState(0)
   const scope = { stockId: stock.id, ...(isAdmin && branchId && { branch_id: branchId }) }
 
-  const list = useQuery(fetchContainers, { ...scope, status, page_size: MAX_PAGE_SIZE })
-  const openCount = useQuery(fetchContainers, { ...scope, status: 'open', page_size: 1 }).meta?.total
-  const closedCount = useQuery(fetchContainers, { ...scope, status: 'closed', page_size: 1 }).meta?.total
+  const list = useQuery(fetchContainers, { ...scope, status, page_size: MAX_PAGE_SIZE }, { refreshKey })
+  const openCount = useQuery(fetchContainers, { ...scope, status: 'open', page_size: 1 }, { refreshKey }).meta?.total
+  const closedCount = useQuery(fetchContainers, { ...scope, status: 'closed', page_size: 1 }, { refreshKey }).meta?.total
 
   const tabs = [
     { value: 'open', label: `เปิดอยู่${openCount == null ? '' : ` (${openCount})`}` },
@@ -27,6 +29,14 @@ function ContainersDrawer({ isAdmin, branches, stock, branchId: initialBranchId,
     { value: 'all', label: 'ทั้งหมด' },
   ]
   const containers = list.data ?? []
+
+  const refresh = () => setRefreshKey((key) => key + 1)
+  const onOpened = () => {
+    setOpening(false)
+    setStatus('open')
+    refresh()
+    onStockChanged()
+  }
 
   return (
     <Modal placement="right" onClose={onClose} labelledBy={titleId} className="sm:max-w-[460px]">
@@ -36,7 +46,7 @@ function ContainersDrawer({ isAdmin, branches, stock, branchId: initialBranchId,
           <h2 id={titleId} className="mt-1 text-lg font-bold text-ink [overflow-wrap:anywhere]">
             {stock.name}
           </h2>
-          <p className="mt-0.5 text-[13px] text-muted">1 กระปุกใช้ได้ {formatNumber(stock.uses_per_unit)} ครั้ง</p>
+          <p className="mt-0.5 text-[13px] text-muted">1 กระปุกใช้ได้ประมาณ {formatNumber(stock.uses_per_unit)} ครั้ง</p>
         </div>
         <button
           type="button"
@@ -65,7 +75,25 @@ function ContainersDrawer({ isAdmin, branches, stock, branchId: initialBranchId,
             ))}
           </select>
         )}
+        {!opening && (
+          <button type="button" onClick={() => setOpening(true)} className={`${primaryButtonClass} h-10 w-full`}>
+            <FiPlus className="size-4" />
+            เปิดกระปุกใหม่
+          </button>
+        )}
       </div>
+
+      {opening && (
+        <OpenContainerForm
+          key={branchId}
+          isAdmin={isAdmin}
+          branches={branches}
+          stock={stock}
+          defaultBranchId={isAdmin ? branchId : ownBranch.id}
+          onCancel={() => setOpening(false)}
+          onOpened={onOpened}
+        />
+      )}
 
       <div aria-busy={list.loading} className="min-h-0 flex-1 overflow-y-auto px-5 py-4 sm:px-6">
         {list.error && !list.loaded ? (
@@ -93,6 +121,7 @@ function ContainersDrawer({ isAdmin, branches, stock, branchId: initialBranchId,
                 container={container}
                 usesPerUnit={stock.uses_per_unit}
                 color={branchColor(branches, container.branch_id)}
+                onClosed={refresh}
               />
             ))}
           </ul>
@@ -107,7 +136,8 @@ function ContainersDrawer({ isAdmin, branches, stock, branchId: initialBranchId,
   )
 }
 
-function ContainerCard({ container, usesPerUnit, color }) {
+function ContainerCard({ container, usesPerUnit, color, onClosed }) {
+  const [closing, setClosing] = useState(false)
   const closed = container.closed_at != null
   const reason = CLOSE_REASONS[container.close_reason]
   const used = container.uses_count ?? 0
@@ -130,9 +160,9 @@ function ContainerCard({ container, usesPerUnit, color }) {
       </div>
 
       <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted">
-        <span>เปิดเมื่อ {formatDate(container.opened_at)}</span>
+        <span>เปิดเมื่อ {formatDateTime(container.opened_at)}</span>
         {closed ? (
-          <span>ปิดเมื่อ {formatDate(container.closed_at)}</span>
+          <span>ปิดเมื่อ {formatDateTime(container.closed_at)}</span>
         ) : (
           <span className="font-semibold text-chart">เปิดมา {formatNumber(daysSince(container.opened_at))} วัน</span>
         )}
@@ -144,10 +174,24 @@ function ContainerCard({ container, usesPerUnit, color }) {
             <div className="h-full rounded-full bg-chart" style={{ width: `${percent}%` }} />
           </div>
           <p className="mt-1.5 text-xs text-muted tabular-nums">
-            ใช้ไป {formatNumber(used)}/{formatNumber(usesPerUnit)} ครั้ง
+            ใช้จริง {formatNumber(used)} ครั้ง (ประมาณไว้ {formatNumber(usesPerUnit)})
           </p>
         </div>
       )}
+
+      {!closed &&
+        (closing ? (
+          <CloseContainerForm
+            container={container}
+            usesPerUnit={usesPerUnit}
+            onCancel={() => setClosing(false)}
+            onClosed={onClosed}
+          />
+        ) : (
+          <button type="button" onClick={() => setClosing(true)} className={`${outlineButtonClass} mt-3 h-9 w-full`}>
+            ปิดกระปุก
+          </button>
+        ))}
     </li>
   )
 }
