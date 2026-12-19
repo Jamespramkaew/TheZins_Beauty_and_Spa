@@ -2,6 +2,7 @@ import dayjs from 'dayjs'
 import buddhistEra from 'dayjs/plugin/buddhistEra'
 import 'dayjs/locale/th'
 import { FiAlertTriangle, FiClock, FiDownload, FiHome, FiSliders } from 'react-icons/fi'
+import { stockApi } from '../../api/stockApi'
 
 dayjs.extend(buddhistEra)
 
@@ -61,6 +62,9 @@ export const toNumber = (value) => {
   const number = Number(value)
   return Number.isFinite(number) ? number : 0
 }
+
+// useQuery fetcher: the stock id travels with the query params
+export const fetchContainers = ({ stockId, ...params }) => stockApi.getContainers(stockId, params)
 
 export const isContainer = (stock) => (stock?.uses_per_unit ?? 1) > 1
 

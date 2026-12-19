@@ -159,6 +159,9 @@ func setupRoute(app *fiber.App, c *container.Container) {
 	// Register Stock Log Routes
 	c.StockLogHandler.RegisterRoutes(api)
 
+	// Register Stock Container Routes (เปิด/ปิดกระปุก)
+	c.StockContainerHandler.RegisterRoutes(api)
+
 	// Register Course
 	c.CourseHandler.RegisterRoutes(api)
 

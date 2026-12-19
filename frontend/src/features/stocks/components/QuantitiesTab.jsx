@@ -310,7 +310,7 @@ function menuItems(row, onAction) {
     { label: 'ดูประวัติ', icon: FiClock, onSelect: () => onAction('history', row) },
   ]
   if (row.uses_per_unit > 1) {
-    items.push({ label: 'ดูกระปุกที่เปิดอยู่', icon: FiArchive, onSelect: () => onAction('containers', row) })
+    items.push({ label: 'เปิด/ปิดกระปุก', icon: FiArchive, onSelect: () => onAction('containers', row) })
   }
   return items
 }

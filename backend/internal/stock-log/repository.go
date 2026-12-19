@@ -187,10 +187,10 @@ func (r *repository) GetStockLogs(ctx context.Context, f stockLogFilter) ([]mode
 func (r *repository) CreateStockLog(ctx context.Context, log *models.StockLog) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if log.QtyChange < 0 {
-			if err := lockStock(tx, log.StockID); err != nil {
+			if err := LockStock(tx, log.StockID); err != nil {
 				return err
 			}
-			if err := checkEnoughStock(tx, log.StockID, log.BranchID, -log.QtyChange); err != nil {
+			if err := CheckEnoughStock(tx, log.StockID, log.BranchID, -log.QtyChange); err != nil {
 				return err
 			}
 		}
@@ -198,15 +198,15 @@ func (r *repository) CreateStockLog(ctx context.Context, log *models.StockLog) e
 	})
 }
 
-// lockStock ล็อกแถวสินค้า (SELECT ... FOR UPDATE) ไว้จนกว่า transaction จะจบ
-func lockStock(tx *gorm.DB, stockId string) error {
+// LockStock ล็อกแถวสินค้า (SELECT ... FOR UPDATE) ไว้จนกว่า transaction จะจบ
+func LockStock(tx *gorm.DB, stockId string) error {
 	var stock models.Stock
 	return tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").First(&stock, "id = ?", stockId).Error
 }
 
-// checkEnoughStock เช็คว่าสาขานี้มีสินค้าพอให้ตัดออก need ชิ้น
-// ต้องเรียกหลัง lockStock ใน transaction เดียวกัน ยอดที่อ่านได้จึงเป็นยอดล่าสุด
-func checkEnoughStock(tx *gorm.DB, stockId, branchId string, need int) error {
+// CheckEnoughStock เช็คว่าสาขานี้มีสินค้าพอให้ตัดออก need ชิ้น
+// ต้องเรียกหลัง LockStock ใน transaction เดียวกัน ยอดที่อ่านได้จึงเป็นยอดล่าสุด
+func CheckEnoughStock(tx *gorm.DB, stockId, branchId string, need int) error {
 	var available int
 	if err := tx.Model(&models.StockLog{}).
 		Where("stock_id = ? AND branch_id = ?", stockId, branchId).
@@ -227,10 +227,10 @@ func checkEnoughStock(tx *gorm.DB, stockId, branchId string, need int) error {
 func (r *repository) TransferStockLog(ctx context.Context, data TransferStockLogRequest, logType string) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// ล็อกแถวสินค้าแล้วเช็คยอดสาขาต้นทางใน transaction เดียวกับการลง 2 แถว (โอนพร้อมกันต้นทางก็ไม่ติดลบ)
-		if err := lockStock(tx, data.StockID); err != nil {
+		if err := LockStock(tx, data.StockID); err != nil {
 			return err
 		}
-		if err := checkEnoughStock(tx, data.StockID, data.FromBranchId, data.Qty); err != nil {
+		if err := CheckEnoughStock(tx, data.StockID, data.FromBranchId, data.Qty); err != nil {
 			return err
 		}
 
