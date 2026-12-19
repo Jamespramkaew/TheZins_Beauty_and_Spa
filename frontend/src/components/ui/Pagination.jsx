@@ -5,8 +5,9 @@ const WINDOW = 5
 
 function Pagination({ meta, pageSizeOptions, onPageChange, onPageSizeChange, unit }) {
   const { page, page_size: pageSize, total, total_pages: totalPages } = meta
-  const from = total === 0 ? 0 : (page - 1) * pageSize + 1
-  const to = Math.min(page * pageSize, total)
+  // Endpoints whose pages vary in length send the real range
+  const from = meta.from ?? (total === 0 ? 0 : (page - 1) * pageSize + 1)
+  const to = meta.to ?? Math.min(page * pageSize, total)
 
   const start = Math.max(1, Math.min(page - Math.floor(WINDOW / 2), totalPages - WINDOW + 1))
   const pages = Array.from({ length: Math.min(WINDOW, totalPages) }, (_, index) => start + index)

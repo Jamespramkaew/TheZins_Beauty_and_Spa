@@ -7,6 +7,7 @@ import (
 )
 
 // GetAllStockQuantitiesQuery = ค่าจาก query string ของ GET /api/stock-logs/quantities
+// หน้าหนึ่งอาจยาวเกิน page_size เล็กน้อย เพราะสินค้าตัวสุดท้ายของหน้าแสดงครบทุกสาขาเสมอ
 type GetAllStockQuantitiesQuery struct {
 	BranchID string `query:"branch_id"` // admin เท่านั้น ส่วนบัญชีสาขาถูกบังคับเป็นสาขาตัวเอง ว่าง (admin) = ทุกสาขา
 	Search   string `query:"search"`    // ค้นชื่อสินค้า

@@ -11,7 +11,7 @@ import (
 )
 
 type Repository interface {
-	GetAllStockQuantities(ctx context.Context, f quantityFilter) ([]StockQuantity, int64, error)
+	GetAllStockQuantities(ctx context.Context, f quantityFilter) ([]StockQuantity, quantityPage, error)
 	GetStockLogs(ctx context.Context, f stockLogFilter) ([]models.StockLog, int64, error)
 	CreateStockLog(ctx context.Context, log *models.StockLog) error
 	TransferStockLog(ctx context.Context, data TransferStockLogRequest, logType string) error
@@ -37,6 +37,13 @@ type quantityFilter struct {
 	PageSize int
 }
 
+// quantityPage = ข้อมูลการแบ่งหน้าของยอดคงเหลือ
+type quantityPage struct {
+	Total      int64 // จำนวนแถวทั้งหมด
+	TotalPages int
+	Before     int64 // จำนวนแถวที่อยู่ในหน้าก่อนๆ
+}
+
 // escapeLike กัน % และ _ ที่ user พิมพ์มาถูกตีความเป็น wildcard
 func escapeLike(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
@@ -44,7 +51,7 @@ func escapeLike(s string) string {
 
 // GetAllStockQuantities คืนยอดคงเหลือของสินค้าแต่ละชนิดแยกตามสาขา ทีละหน้า
 // ใช้ stocks x branches แล้ว LEFT JOIN stock_logs เพื่อให้สินค้าที่ไม่เคยมี log แสดงยอด 0
-func (r *repository) GetAllStockQuantities(ctx context.Context, f quantityFilter) ([]StockQuantity, int64, error) {
+func (r *repository) GetAllStockQuantities(ctx context.Context, f quantityFilter) ([]StockQuantity, quantityPage, error) {
 	qty := "COALESCE(SUM(l.qty_change), 0)"
 
 	base := r.db.WithContext(ctx).
@@ -89,22 +96,54 @@ func (r *repository) GetAllStockQuantities(ctx context.Context, f quantityFilter
 		b.name AS branch_name,
 		` + qty + ` AS quantity`).Session(&gorm.Session{}) // ใช้ซ้ำได้ทั้งตอนนับและตอนดึงข้อมูล โดยเงื่อนไขของอีกฝั่งไม่ติดมา
 
-	var total int64
-	if err := r.db.WithContext(ctx).Table("(?) AS t", rows).Count(&total).Error; err != nil {
-		return nil, 0, err
+	// จำนวนแถว (สาขา) ของแต่ละสินค้า ตามลำดับที่แสดง
+	var rowsPerStock []int
+	if err := r.db.WithContext(ctx).Table("(?) AS t", rows).
+		Select("COUNT(*)").
+		Group("stock_name, stock_id").
+		Order("stock_name ASC, stock_id ASC").
+		Scan(&rowsPerStock).Error; err != nil {
+		return nil, quantityPage{}, err
+	}
+	page, limit := splitQuantityPages(rowsPerStock, f.Page, f.PageSize)
+	if limit == 0 {
+		return nil, page, nil
 	}
 
+	// เรียง stock_id ก่อน branch_name: สินค้าที่ถูกลบไปแล้วมีชื่อซ้ำกับตัวใหม่ได้ แถวของสองตัวต้องไม่สลับกัน
 	var result []StockQuantity
-
-	err := rows.
-		Order("s.name ASC, b.name ASC, s.id ASC, b.id ASC").
-		Limit(f.PageSize).
-		Offset((f.Page - 1) * f.PageSize).
-		Scan(&result).Error
-	if err != nil {
-		return nil, 0, err
+	if err := rows.
+		Order("s.name ASC, s.id ASC, b.name ASC, b.id ASC").
+		Limit(limit).
+		Offset(int(page.Before)).
+		Scan(&result).Error; err != nil {
+		return nil, quantityPage{}, err
 	}
-	return result, total, nil
+	return result, page, nil
+}
+
+// splitQuantityPages แบ่งหน้าโดยไม่ตัดกลางสินค้า: ใส่สินค้าทีละตัวจนครบ pageSize แถวแล้วขึ้นหน้าใหม่
+// สินค้าตัวสุดท้ายของหน้าจึงแสดงครบทุกสาขาเสมอ แม้หน้านั้นจะยาวเกิน pageSize
+// คืนข้อมูลการแบ่งหน้า กับจำนวนแถวของหน้าที่ขอ (0 = ไม่มีหน้านี้)
+func splitQuantityPages(rowsPerStock []int, page, pageSize int) (quantityPage, int) {
+	var result quantityPage
+	var limit int
+	inPage := 0 // จำนวนแถวในหน้าที่กำลังใส่
+	for _, n := range rowsPerStock {
+		if inPage == 0 {
+			result.TotalPages++
+		}
+		if result.TotalPages < page {
+			result.Before += int64(n)
+		} else if result.TotalPages == page {
+			limit += n
+		}
+		result.Total += int64(n)
+		if inPage += n; inPage >= pageSize {
+			inPage = 0
+		}
+	}
+	return result, limit
 }
 
 // stockLogFilter = เงื่อนไขของ GET /api/stock-logs ที่ผ่านการตรวจจาก service แล้ว
