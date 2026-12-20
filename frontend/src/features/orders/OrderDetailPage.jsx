@@ -72,6 +72,8 @@ function OrderDetailPage() {
             <span>ขายวันที่ {formatDateOnly(order.order_date)}</span>
             {order.branch && <span>{order.branch.name}</span>}
             {order.source && <span>ช่องทาง {sourceLabel(order.source)}</span>}
+            {/* Bills from before orders.employee_id existed have no value */}
+            <span>เปิดบิลโดย: {order.employee?.name ?? '—'}</span>
           </p>
           {order.customer && (
             <p className="mt-2 text-sm">
@@ -127,6 +129,12 @@ function OrderDetailPage() {
                       {item.total_session != null && ` · ${formatNumber(item.total_session)} ครั้ง`}
                       {item.expires_at && ` · หมดอายุ ${formatDateOnly(item.expires_at)}`}
                     </p>
+                    {/* Bills from before sellers were recorded have none — show nothing rather than a blank label */}
+                    {item.sellers?.length > 0 && (
+                      <p className="mt-0.5 text-xs text-muted">
+                        คนขาย: {item.sellers.map((seller) => seller.employee?.name ?? '–').join(', ')}
+                      </p>
+                    )}
                   </td>
                   <td className="px-3 py-3.5 text-right whitespace-nowrap">{formatNumber(item.qty)}</td>
                   <td className="px-3 py-3.5 text-right whitespace-nowrap">{formatBaht(toNumber(item.unit_price))}</td>

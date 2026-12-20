@@ -115,8 +115,22 @@ func (s *service) Create(ctx context.Context, user *currentuser.CurrentUser, req
 	if len(req.Items) == 0 {
 		return nil, invalid("items must have at least 1 item")
 	}
-	var courseIDs, stockIDs []string
+	var courseIDs, stockIDs, sellerIDs []string
 	for i, it := range req.Items {
+		// คนขาย: 1-2 คนต่อรายการ uuid ถูกรูปแบบ ไม่ซ้ำในรายการเดียวกัน (active/สาขา ตรวจหลังดึงพนักงาน)
+		if len(it.SellerIDs) < 1 || len(it.SellerIDs) > 2 {
+			return nil, invalid("items[%d]: each item needs 1-2 sellers", i)
+		}
+		for j, id := range it.SellerIDs {
+			if !uuidPattern.MatchString(id) {
+				return nil, invalid("items[%d]: seller_ids must be UUIDs", i)
+			}
+			if j > 0 && it.SellerIDs[0] == id {
+				return nil, invalid("items[%d]: duplicate seller", i)
+			}
+			sellerIDs = append(sellerIDs, id)
+		}
+
 		switch it.ItemType {
 		case "course":
 			if it.CourseID == nil || !uuidPattern.MatchString(*it.CourseID) || it.StockID != nil {
@@ -146,6 +160,22 @@ func (s *service) Create(ctx context.Context, user *currentuser.CurrentUser, req
 	stocks, err := s.repository.FindStocks(ctx, stockIDs)
 	if err != nil {
 		return nil, err
+	}
+
+	// ดึงคนขายทุกคนของทุกรายการทีเดียว แล้วตรวจว่ามีจริง active และอยู่สาขาเดียวกับบิล
+	sellers, err := s.repository.FindEmployees(ctx, sellerIDs)
+	if err != nil {
+		return nil, err
+	}
+	itemSellers := make([][]string, len(req.Items))
+	for i, it := range req.Items {
+		for _, id := range it.SellerIDs {
+			emp, ok := sellers[id]
+			if !ok || !emp.IsActive || emp.BranchID != *user.BranchID {
+				return nil, invalid("items[%d]: seller must be an active employee of this branch", i)
+			}
+		}
+		itemSellers[i] = it.SellerIDs
 	}
 
 	// 6) snapshot ราคา จำนวนครั้ง วันหมดอายุ ณ ตอนขาย แล้วรวมยอด
@@ -213,10 +243,11 @@ func (s *service) Create(ctx context.Context, user *currentuser.CurrentUser, req
 	order := models.Order{
 		CustomerID: req.CustomerID,
 		BranchID:   *user.BranchID,
+		EmployeeID: &req.EmployeeID, // พนักงานเปิดบิล (ตรวจแล้วในขั้น 2.5)
 		Source:     source,
 		OrderDate:  orderDate,
 	}
-	if err := s.repository.Create(ctx, now.Format("0601"), req.EmployeeID, &order, items, payments); err != nil {
+	if err := s.repository.Create(ctx, now.Format("0601"), req.EmployeeID, &order, items, itemSellers, payments); err != nil {
 		return nil, err
 	}
 
