@@ -13,6 +13,9 @@ function BillPanel({
   onRemove,
   onQty,
   onDiscount,
+  employees,
+  employeeStatus,
+  onSellers,
   totals,
   payment,
   onPayment,
@@ -79,6 +82,8 @@ function BillPanel({
                       <FiX className="size-4" />
                     </button>
                   </div>
+
+                  <SellerSelects line={line} employees={employees} employeeStatus={employeeStatus} onChange={onSellers} />
 
                   <div className="mt-3 flex flex-wrap items-end justify-between gap-3">
                     {line.type === 'stock' ? (
@@ -230,6 +235,54 @@ function BillPanel({
         </button>
       </div>
     </section>
+  )
+}
+
+const sellerSelectClass =
+  'h-8 w-full rounded-control border border-line-strong bg-white px-2 text-sm text-ink focus:ring-3 focus:ring-chart/10 focus:outline-none disabled:opacity-60'
+
+// Who sold this line (1–2 people, for commission). Starts empty: the cashier must pick.
+// GET /employees already returns only active employees of this branch. The 2nd picker opens
+// after the 1st is chosen and never lists the 1st person, so the same person can't be picked twice.
+function SellerSelects({ line, employees, employeeStatus, onChange }) {
+  const [first, second] = line.sellers
+  const placeholder = employeeStatus === 'loading' ? 'กำลังโหลด…' : employees.length ? 'คนขาย' : 'ไม่มีพนักงานในสาขานี้'
+  return (
+    <div className="mt-2 grid grid-cols-2 gap-2">
+      <select
+        aria-label={`คนขายคนที่ 1 ของ ${line.name}`}
+        value={first}
+        disabled={employeeStatus !== 'ready'}
+        onChange={(event) => {
+          const next = event.target.value
+          onChange(line.key, [next, next && second !== next ? second : ''])
+        }}
+        className={sellerSelectClass}
+      >
+        <option value="">{placeholder}</option>
+        {employees.map((employee) => (
+          <option key={employee.id} value={employee.id}>
+            {employee.name}
+          </option>
+        ))}
+      </select>
+      <select
+        aria-label={`คนขายคนที่ 2 ของ ${line.name}`}
+        value={second}
+        disabled={employeeStatus !== 'ready' || !first}
+        onChange={(event) => onChange(line.key, [first, event.target.value])}
+        className={sellerSelectClass}
+      >
+        <option value="">คนขายคนที่ 2 (ถ้ามี)</option>
+        {employees
+          .filter((employee) => employee.id !== first)
+          .map((employee) => (
+            <option key={employee.id} value={employee.id}>
+              {employee.name}
+            </option>
+          ))}
+      </select>
+    </div>
   )
 }
 

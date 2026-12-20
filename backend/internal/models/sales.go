@@ -14,6 +14,8 @@ type Order struct {
 	Customer   *Customer `gorm:"foreignKey:CustomerID" json:"customer,omitempty"`
 	BranchID   string    `gorm:"type:uuid;not null;index:idx_orders_branch_date,priority:1" json:"branch_id"`
 	Branch     *Branch   `gorm:"foreignKey:BranchID" json:"branch,omitempty"`
+	EmployeeID *string   `gorm:"type:uuid;index" json:"employee_id"` // พนักงานเปิดบิล null = บิลเก่าก่อนมีช่องนี้
+	Employee   *Employee `gorm:"foreignKey:EmployeeID" json:"employee,omitempty"`
 	Source     *string   `gorm:"type:varchar(10);check:source IN ('phone','walk-in','page')" json:"source"`    // null = ไม่ทราบช่องทาง
 	OrderDate  time.Time `gorm:"type:date;not null;index:idx_orders_branch_date,priority:2" json:"order_date"` // วันขายจริง อาจย้อนหลังได้
 	CreatedAt  time.Time `json:"created_at"`
@@ -39,6 +41,7 @@ type OrderItem struct {
 	CreditType   *string             `gorm:"type:varchar(10);check:credit_type IN ('course','product')" json:"credit_type"`
 	CreditAmount decimal.NullDecimal `gorm:"type:numeric(12,2)" json:"credit_amount"` // วงเงินที่ได้
 	ExpiresAt    *time.Time          `gorm:"type:date" json:"expires_at"`
+	Sellers      []OrderItemSeller   `gorm:"foreignKey:OrderItemID" json:"sellers,omitempty"` // คนขาย (relation ไม่ใช่คอลัมน์)
 }
 
 func (OrderItem) TableName() string { return "order_items" }

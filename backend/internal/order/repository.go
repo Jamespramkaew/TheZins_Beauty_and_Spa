@@ -22,7 +22,8 @@ type Repository interface {
 	FindCourses(ctx context.Context, ids []string) (map[string]models.Course, error)
 	FindStocks(ctx context.Context, ids []string) (map[string]models.Stock, error)
 	FindEmployee(ctx context.Context, id string) (*models.Employee, error)
-	Create(ctx context.Context, yymm, employeeID string, order *models.Order, items []models.OrderItem, payments []models.Payment) error
+	FindEmployees(ctx context.Context, ids []string) (map[string]models.Employee, error)
+	Create(ctx context.Context, yymm, employeeID string, order *models.Order, items []models.OrderItem, sellerIDs [][]string, payments []models.Payment) error
 	List(ctx context.Context, f ListFilter) ([]OrderRow, int64, error)
 	GetByID(ctx context.Context, id string) (*models.Order, []models.OrderItem, []models.Payment, error)
 	AddPayment(ctx context.Context, orderID string, payment *models.Payment) error
@@ -97,6 +98,22 @@ func (r *repository) FindStocks(ctx context.Context, ids []string) (map[string]m
 	return result, nil
 }
 
+// FindEmployees ดึงพนักงานหลายคนในคำสั่งเดียว คืนเป็น map[id]พนักงาน (ไม่เจอ = ไม่มีใน map)
+func (r *repository) FindEmployees(ctx context.Context, ids []string) (map[string]models.Employee, error) {
+	result := map[string]models.Employee{}
+	if len(ids) == 0 {
+		return result, nil
+	}
+	var employees []models.Employee
+	if err := r.db.WithContext(ctx).Where("id IN ?", ids).Find(&employees).Error; err != nil {
+		return nil, err
+	}
+	for _, e := range employees {
+		result[e.ID] = e
+	}
+	return result, nil
+}
+
 // FindEmployee ดึงพนักงานตาม id (ไม่เจอ = nil, nil)
 func (r *repository) FindEmployee(ctx context.Context, id string) (*models.Employee, error) {
 	var e models.Employee
@@ -114,7 +131,11 @@ func (r *repository) FindEmployee(ctx context.Context, id string) (*models.Emplo
 // รายการสินค้าทุกบรรทัดถูกหักสต็อก (stock_logs ชนิด sale) โดยพนักงาน employeeID
 // เลขบิล = รหัสสาขา-YYMM-เลขรัน 4 หลักของสาขานั้นในเดือนนั้น เช่น S1-2610-0001
 // อะไรผิดกลางทาง ทุกอย่างถูกยกเลิก (rollback) ไม่มีบิลครึ่งๆ กลางๆ ค้างในฐานข้อมูล
-func (r *repository) Create(ctx context.Context, yymm, employeeID string, order *models.Order, items []models.OrderItem, payments []models.Payment) error {
+// sellerIDs[i] = คนขายของ items[i] (service ตรวจแล้ว) บันทึกลง order_item_sellers ในขั้น 4.6
+func (r *repository) Create(ctx context.Context, yymm, employeeID string, order *models.Order, items []models.OrderItem, sellerIDs [][]string, payments []models.Payment) error {
+	if len(sellerIDs) != len(items) {
+		return fmt.Errorf("order create: got %d seller lists for %d items", len(sellerIDs), len(items))
+	}
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// 1) ล็อกแถวสาขา (SELECT ... FOR UPDATE)
 		// คนอื่นที่ออกบิลสาขาเดียวกันพร้อมกันต้องรอจนเรา commit เลขจึงไม่ซ้ำ
@@ -156,6 +177,25 @@ func (r *repository) Create(ctx context.Context, yymm, employeeID string, order 
 		// 4.5) หักสต็อกสินค้าที่ขาย (ต้องได้ order_items.id จากขั้น 4 ก่อน)
 		if err := deductSoldStock(tx, order.BranchID, employeeID, items); err != nil {
 			return err
+		}
+
+		// 4.6) บันทึกคนขายของแต่ละรายการ (ต้องได้ order_items.id จากขั้น 4 ก่อน)
+		// ใส่แยกเองแทนช่อง items[i].Sellers เพื่อคุมให้บันทึกครั้งเดียวใน tx นี้
+		// ยังไม่คิดค่าคอม: commission = 0, share_percent = null (หารเท่ากัน) งาน 12 จะคำนวณภายหลัง
+		var sellers []models.OrderItemSeller
+		for i, ids := range sellerIDs {
+			for _, employeeID := range ids {
+				sellers = append(sellers, models.OrderItemSeller{
+					OrderItemID: items[i].ID,
+					EmployeeID:  employeeID,
+					Commission:  decimal.Zero,
+				})
+			}
+		}
+		if len(sellers) > 0 {
+			if err := tx.Create(&sellers).Error; err != nil {
+				return err
+			}
 		}
 
 		// 5) บันทึกการจ่าย (ถ้ามี)
@@ -295,14 +335,15 @@ func (r *repository) GetByID(ctx context.Context, id string) (*models.Order, []m
 	db := r.db.WithContext(ctx)
 
 	var order models.Order
-	if err := db.Preload("Customer").Preload("Branch").First(&order, "id = ?", id).Error; err != nil {
+	if err := db.Preload("Customer").Preload("Branch").Preload("Employee").First(&order, "id = ?", id).Error; err != nil {
 		return nil, nil, nil, err
 	}
 
 	// Unscoped = ดึงคอร์ส/สินค้าที่ถูกลบแบบ soft delete ไปแล้วด้วย บิลเก่าจะได้ยังเห็นชื่อ
 	unscoped := func(tx *gorm.DB) *gorm.DB { return tx.Unscoped() }
 	items := []models.OrderItem{}
-	if err := db.Preload("Course", unscoped).Preload("Stock", unscoped).
+	// คนขายพร้อมชื่อพนักงาน (บิลเก่าก่อนมีระบบคนขายจะได้ sellers ว่าง)
+	if err := db.Preload("Course", unscoped).Preload("Stock", unscoped).Preload("Sellers.Employee").
 		Where("order_id = ?", id).Order("line_no").Find(&items).Error; err != nil {
 		return nil, nil, nil, err
 	}
