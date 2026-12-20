@@ -31,7 +31,7 @@ const (
 // เก็บ filter ที่ service ส่งเข้ามา เพื่อเช็คว่า service แปลง query เป็นเงื่อนไขถูกไหม
 
 type mockRepo struct {
-	quantities func(ctx context.Context, f quantityFilter) ([]StockQuantity, int64, error)
+	quantities func(ctx context.Context, f quantityFilter) ([]StockQuantity, quantityPage, error)
 	logs       func(ctx context.Context, f stockLogFilter) ([]models.StockLog, int64, error)
 
 	create     func(ctx context.Context, log *models.StockLog) error
@@ -78,13 +78,13 @@ func (m *mockRepo) GetStockQuantity(ctx context.Context, stockId string, branchI
 	return plentyOfStock, nil
 }
 
-func (m *mockRepo) GetAllStockQuantities(ctx context.Context, f quantityFilter) ([]StockQuantity, int64, error) {
+func (m *mockRepo) GetAllStockQuantities(ctx context.Context, f quantityFilter) ([]StockQuantity, quantityPage, error) {
 	m.quantityCalls++
 	m.lastQuantity = f
 	if m.quantities != nil {
 		return m.quantities(ctx, f)
 	}
-	return nil, 0, nil
+	return nil, quantityPage{}, nil
 }
 
 func (m *mockRepo) GetStockLogs(ctx context.Context, f stockLogFilter) ([]models.StockLog, int64, error) {
@@ -364,13 +364,13 @@ func TestQuantities_Paging(t *testing.T) {
 
 func TestQuantities_ComputesIsLowStock(t *testing.T) {
 	repo := &mockRepo{
-		quantities: func(ctx context.Context, f quantityFilter) ([]StockQuantity, int64, error) {
+		quantities: func(ctx context.Context, f quantityFilter) ([]StockQuantity, quantityPage, error) {
 			return []StockQuantity{
 				{StockName: "ต่ำกว่า", Quantity: 4, MinQty: 5},
 				{StockName: "เท่ากัน", Quantity: 5, MinQty: 5},
 				{StockName: "สูงกว่า", Quantity: 6, MinQty: 5},
 				{StockName: "หมด", Quantity: 0, MinQty: 0},
-			}, 4, nil
+			}, quantityPage{Total: 4, TotalPages: 1}, nil
 		},
 	}
 
@@ -395,7 +395,9 @@ func TestQuantities_EmptyResultIsEmptySliceNotNil(t *testing.T) {
 func TestQuantities_RepoErrorPropagates(t *testing.T) {
 	boom := errors.New("db down")
 	repo := &mockRepo{
-		quantities: func(ctx context.Context, f quantityFilter) ([]StockQuantity, int64, error) { return nil, 0, boom },
+		quantities: func(ctx context.Context, f quantityFilter) ([]StockQuantity, quantityPage, error) {
+			return nil, quantityPage{}, boom
+		},
 	}
 	_, _, err := NewService(repo, &mockStockRepo{}, &mockBranchRepo{}, &mockEmployeeRepo{}).GetAllStockQuantities(context.Background(), "admin", "", GetAllStockQuantitiesQuery{})
 	assert.ErrorIs(t, err, boom)

@@ -171,9 +171,11 @@ function StocksPage() {
         <ContainersDrawer
           isAdmin={isAdmin}
           branches={branches}
+          ownBranch={ownBranch}
           stock={modal.stock}
           branchId={modal.branchId}
           onClose={closeModal}
+          onStockChanged={refresh}
         />
       )}
       {isAdmin && modal?.kind === 'product' && (

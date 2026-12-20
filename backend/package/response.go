@@ -20,6 +20,9 @@ type PageMeta struct {
 	PageSize   int   `json:"page_size"`
 	Total      int64 `json:"total"`
 	TotalPages int   `json:"total_pages"`
+	// ลำดับของแถวแรก/แถวสุดท้ายในหน้านี้ ส่งเฉพาะ endpoint ที่แต่ละหน้ามีจำนวนแถวไม่เท่ากัน
+	From int64 `json:"from,omitempty"`
+	To   int64 `json:"to,omitempty"`
 }
 
 // NewPageMeta คำนวณจำนวนหน้าจากจำนวนแถวทั้งหมด (total = 0 → total_pages = 0)
