@@ -11,6 +11,7 @@ import (
 	"backend/internal/customer"
 	"backend/internal/employee"
 	"backend/internal/order"
+	serviceusage "backend/internal/service-usage"
 	"backend/internal/stock"
 	stockcontainer "backend/internal/stock-container"
 	stocklog "backend/internal/stock-log"
@@ -32,6 +33,7 @@ type Container struct {
 	BranchHandler         *branch.Handler
 	EmployeeHandler       *employee.Handler
 	BranchAccountHandler  *branchaccount.Handler
+	ServiceUsageHandler   *serviceusage.Handler
 }
 
 func NewContainer(db *gorm.DB, cfg *config.Config) *Container {
@@ -81,6 +83,11 @@ func NewContainer(db *gorm.DB, cfg *config.Config) *Container {
 	branchAccountService := branchaccount.NewService(branchAccountRepository)
 	branchAccountHandler := branchaccount.NewHandler(branchAccountService)
 
+	// Initialize Service Usage Module (คอร์สคงเหลือ / ประวัติการใช้ของลูกค้า)
+	serviceUsageRepository := serviceusage.NewRepository(db)
+	serviceUsageService := serviceusage.NewService(serviceUsageRepository)
+	serviceUsageHandler := serviceusage.NewHandler(serviceUsageService)
+
 	return &Container{
 		DB:                    db,
 		AuthHandler:           authHandler,
@@ -93,6 +100,7 @@ func NewContainer(db *gorm.DB, cfg *config.Config) *Container {
 		BranchHandler:         branchHandler,
 		EmployeeHandler:       employeeHandler,
 		BranchAccountHandler:  branchAccountHandler,
+		ServiceUsageHandler:   serviceUsageHandler,
 	}
 }
 
