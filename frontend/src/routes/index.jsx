@@ -12,6 +12,8 @@ import SellPage from '../features/orders/SellPage'
 import StocksPage from '../features/stocks/StocksPage'
 import LoginPage from '../features/auth/LoginPage'
 import RequireAuth from '../features/auth/RequireAuth'
+import RequireAdmin from '../features/auth/RequireAdmin'
+import BranchAccountsPage from '../features/branch-accounts/BranchAccountsPage'
 
 export const router = createBrowserRouter([
   // Login is the entry page of the system
@@ -38,7 +40,16 @@ export const router = createBrowserRouter([
       { path: 'stocks', element: <StocksPage />, handle: { title: 'Stocks & Stock-Logs' } },
       { path: 'courses', element: <CoursesPage />, handle: { title: 'Courses' } },
       { path: 'employees', element: <ComingSoonPage />, handle: { title: 'Employee' } },
-      { path: 'branch-accounts', element: <ComingSoonPage />, handle: { title: 'Branch Account' } },
+      {
+        // Admin only: a branch account typing the URL is sent back to /overview
+        path: 'branch-accounts',
+        element: (
+          <RequireAdmin>
+            <BranchAccountsPage />
+          </RequireAdmin>
+        ),
+        handle: { title: 'Branch Account' },
+      },
       { path: '*', element: <NotFoundPage />, handle: { title: 'ไม่พบหน้านี้' } },
     ],
   },

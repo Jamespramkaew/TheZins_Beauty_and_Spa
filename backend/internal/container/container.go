@@ -6,6 +6,7 @@ import (
 	"backend/config"
 	"backend/internal/authentication"
 	"backend/internal/branch"
+	branchaccount "backend/internal/branch-account"
 	"backend/internal/course"
 	"backend/internal/customer"
 	"backend/internal/employee"
@@ -30,6 +31,7 @@ type Container struct {
 	CourseHandler         *course.Handler
 	BranchHandler         *branch.Handler
 	EmployeeHandler       *employee.Handler
+	BranchAccountHandler  *branchaccount.Handler
 }
 
 func NewContainer(db *gorm.DB, cfg *config.Config) *Container {
@@ -74,6 +76,11 @@ func NewContainer(db *gorm.DB, cfg *config.Config) *Container {
 	courseService := course.NewService(courseRepository)
 	courseHandler := course.NewHandler(courseService)
 
+	// Initialize Branch Account Module (admin ดู/รีเซ็ตรหัสผ่านบัญชีสาขา)
+	branchAccountRepository := branchaccount.NewRepository(db)
+	branchAccountService := branchaccount.NewService(branchAccountRepository)
+	branchAccountHandler := branchaccount.NewHandler(branchAccountService)
+
 	return &Container{
 		DB:                    db,
 		AuthHandler:           authHandler,
@@ -85,6 +92,7 @@ func NewContainer(db *gorm.DB, cfg *config.Config) *Container {
 		CourseHandler:         courseHandler,
 		BranchHandler:         branchHandler,
 		EmployeeHandler:       employeeHandler,
+		BranchAccountHandler:  branchAccountHandler,
 	}
 }
 
