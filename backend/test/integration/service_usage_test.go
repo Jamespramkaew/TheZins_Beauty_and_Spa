@@ -48,7 +48,7 @@ func mkUsage(t *testing.T, tx *gorm.DB, itemID, branchID string, usedAt time.Tim
 }
 
 func newServiceUsageService(tx *gorm.DB) serviceusage.Service {
-	return serviceusage.NewService(serviceusage.NewRepository(tx))
+	return serviceusage.NewService(serviceusage.NewRepository(tx, serviceusage.NoopDeductor{}))
 }
 
 func coursesByItem(t *testing.T, svc serviceusage.Service, customerID string) ([]serviceusage.CustomerCourse, map[string]serviceusage.CustomerCourse) {
