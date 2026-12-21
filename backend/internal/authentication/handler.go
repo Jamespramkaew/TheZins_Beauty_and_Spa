@@ -58,6 +58,7 @@ func (h *Handler) Login(c fiber.Ctx) error {
 	sess.Set("user_id", user.ID)
 	sess.Set("username", user.Username)
 	sess.Set("role", user.Role)
+	sess.Set("pwd_fp", middleware.PasswordFingerprint(user.Password)) // เปลี่ยนรหัสเมื่อไร session นี้ใช้ไม่ได้
 
 	if user.BranchID != nil {
 		sess.Set("branchId", *user.BranchID)
@@ -141,8 +142,14 @@ func (h *Handler) ChangePassword(c fiber.Ctx) error {
 		)
 	}
 
-	if err := h.service.ChangePassword(c.Context(), user.Username, req.CurrentPassword, req.NewPassword); err != nil {
+	newHash, err := h.service.ChangePassword(c.Context(), user.Username, req.CurrentPassword, req.NewPassword)
+	if err != nil {
 		return _package.SendError(c, err, "authentication")
+	}
+
+	// session ที่ใช้เปลี่ยนรหัสใช้ต่อได้ ส่วน session อื่นของ user นี้ fingerprint ไม่ตรงแล้ว → 401
+	if sess := session.FromContext(c); sess != nil {
+		sess.Set("pwd_fp", middleware.PasswordFingerprint(newHash))
 	}
 
 	return _package.SendJSON(c, fiber.StatusOK,

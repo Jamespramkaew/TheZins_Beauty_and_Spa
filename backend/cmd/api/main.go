@@ -11,6 +11,7 @@ import (
 	"backend/config"
 	"backend/database"
 	"backend/internal/container"
+	"backend/internal/middleware"
 	_package "backend/package"
 
 	"github.com/gofiber/fiber/v3"
@@ -49,6 +50,9 @@ func main() {
 		log.Fatalf("Failed to run migration: %v", err)
 	}
 	log.Println("Database migration completed")
+
+	// AuthMiddleware เทียบ pwd_fp ใน session กับ hash ใน DB (รีเซ็ต/เปลี่ยนรหัสแล้ว session เก่าใช้ไม่ได้)
+	middleware.SetPasswordLookup(middleware.DBPasswordLookup(db))
 
 	// Initialize Dependency Container
 	c := container.NewContainer(db, cfg)
