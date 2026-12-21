@@ -1,5 +1,5 @@
 import { readApiError } from '../../utils/apiError'
-import { formatBaht } from '../../utils/format'
+import { formatBaht, formatNumber } from '../../utils/format'
 
 // Backend detail (English) → [{ field, message }] for react-hook-form setError.
 // Empty array = no field to point at, so the form shows only the generic banner.
@@ -37,6 +37,11 @@ export function mapCreateOrderError(error) {
   const overpaid = detail.match(/total payments ([\d.]+) exceed order total ([\d.]+)/)
   if (overpaid) return { line: null, message: `รับชำระได้ไม่เกินยอดสุทธิ ${formatBaht(Number(overpaid[2]))}` }
   if (/customer not found/.test(detail)) return { line: null, message: 'ไม่พบลูกค้าคนนี้แล้ว — เลือกลูกค้าใหม่' }
+  const short = detail.match(/insufficient stock: (.+) available (-?\d+), requested (\d+)/)
+  if (short) {
+    const [, name, available, requested] = short
+    return { line: null, message: `สินค้าในสต็อกไม่พอ: ${name} เหลือ ${formatNumber(Number(available))} ชิ้น ต้องใช้ ${formatNumber(Number(requested))} ชิ้น` }
+  }
   if (/insufficient stock/.test(detail)) return { line: null, message: 'สินค้าในสต็อกไม่พอ' }
   if (/employee/.test(detail)) return { line: null, message: 'พนักงานไม่ถูกต้อง หรือไม่ได้อยู่สาขานี้' }
   return { line: null, message: 'บันทึกไม่สำเร็จ กรุณาลองใหม่อีกครั้ง' }
