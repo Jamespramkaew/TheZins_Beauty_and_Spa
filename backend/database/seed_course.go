@@ -23,13 +23,15 @@ type seedCourseItem struct {
 	useQty int    // ดูความหมายที่ models.CourseItem
 }
 
-// ผูกเฉพาะของใช้ในร้าน (uses_per_unit > 1) เพราะของขาย uses_per_unit = 1 จะถูกตัดทั้งชิ้นทุกครั้งที่ทำ
-// คอร์สที่ใช้มาส์กจะตัดสต็อกที่ S1 ไม่ได้ (S1 ไม่มีมาส์ก ดู seedReceives) ใช้ทดสอบกรณีของไม่พอ
+// ผูกเฉพาะของใช้ในร้าน ไม่ผูกของขาย
+// ใช้คอร์สแล้วได้ผลต่างกันตามสาขา (ดูยอดที่ seedReceives และ seedContainers):
+//   - ทรีตเมนต์หน้าที่ S1 ใช้ไม่ได้ เพราะไม่มีแผ่นมาส์กหน้า · S2 ใช้ได้ · S3 ใช้ได้อีกครั้งเดียว
+//   - ของแบบกระปุกไม่ถูกตัด แค่เตือนถ้าสาขาไม่มีใบเปิดอยู่ เช่น มาส์กหน้าที่ S1 และ S2
 var seedCourseItems = []seedCourseItem{
 	{courseClearFace, stockGel, 1}, {courseClearFace, stockMask, 1},
 	{courseFaceMassage, stockGel, 2},
 	{courseBodyMassage, stockOil, 1},
-	{courseFaceTreatment, stockGel, 1}, {courseFaceTreatment, stockMask, 1},
+	{courseFaceTreatment, stockGel, 1}, {courseFaceTreatment, stockMask, 1}, {courseFaceTreatment, stockSheetMask, 1},
 }
 
 // SeedCourseItems ผูกของที่ใช้ให้คอร์สตัวอย่าง ในทรานแซกชันเดียว รันซ้ำได้ (มีคู่คอร์ส-สินค้านี้อยู่แล้วจะข้าม

@@ -15,9 +15,10 @@ const (
 	stockCream     = "ครีมบำรุงหน้า"
 	stockSerum     = "เซรั่มวิตามินซี"
 	stockSunscreen = "ครีมกันแดด"
-	stockGel       = "เจลนวดหน้า (ใช้ในร้าน)"   // uses_per_unit = 20
-	stockMask      = "มาส์กหน้า (ใช้ในร้าน)"    // uses_per_unit = 10
-	stockOil       = "น้ำมันนวดตัว (ใช้ในร้าน)" // uses_per_unit = 15
+	stockGel       = "เจลนวดหน้า (ใช้ในร้าน)"    // uses_per_unit = 20
+	stockMask      = "มาส์กหน้า (ใช้ในร้าน)"     // uses_per_unit = 10
+	stockOil       = "น้ำมันนวดตัว (ใช้ในร้าน)"  // uses_per_unit = 15
+	stockSheetMask = "แผ่นมาส์กหน้า (ใช้ในร้าน)" // uses_per_unit = 1 ตัดทีละแผ่นตอนใช้คอร์ส
 )
 
 // receiveDaysAgo = รับของเข้าเมื่อกี่วันก่อน (ต้องเก่ากว่าการเปิดกระปุกทุกใบ)
@@ -49,6 +50,7 @@ type seedContainer struct {
 //	  ครีมบำรุงหน้า    10 / 10 / 10
 //	  เซรั่มวิตามินซี     6 /  6 /  6
 //	  ครีมกันแดด       12 / 12 /  4  (S3 ต่ำกว่า min_qty = 5)
+//	  แผ่นมาส์กหน้า       - / 20 /  1  (S1 ไม่มีสินค้านี้เลย, S3 เหลือแผ่นสุดท้าย)
 //	ของเปิดเป็นกระปุก
 //	  เจลนวดหน้า        5-3=2 / 4-2=2 / 2-1=1  (S3 ต่ำกว่า min_qty = 2)
 //	  มาส์กหน้า          - / 3-1=2 / 3-1=2    (S1 ไม่มีสินค้านี้เลย)
@@ -57,6 +59,7 @@ var seedReceives = []seedReceive{
 	{"S1", stockCream, 10}, {"S2", stockCream, 10}, {"S3", stockCream, 10},
 	{"S1", stockSerum, 6}, {"S2", stockSerum, 6}, {"S3", stockSerum, 6},
 	{"S1", stockSunscreen, 12}, {"S2", stockSunscreen, 12}, {"S3", stockSunscreen, 4},
+	{"S2", stockSheetMask, 20}, {"S3", stockSheetMask, 1},
 	{"S1", stockGel, 5}, {"S2", stockGel, 4}, {"S3", stockGel, 2},
 	{"S2", stockMask, 3}, {"S3", stockMask, 3},
 	{"S1", stockOil, 3}, {"S2", stockOil, 3}, {"S3", stockOil, 3},
