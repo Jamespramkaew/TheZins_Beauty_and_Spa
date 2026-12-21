@@ -1,13 +1,15 @@
 import { useId, useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { FiAlertCircle, FiArrowRight } from 'react-icons/fi'
+import EmployeeSelect from '../../../components/EmployeeSelect'
 import Modal from '../../../components/Modal'
 import { stockLogApi } from '../../../api/stockLogApi'
 import { useToast } from '../../../hooks/useToast'
+import { useEmployees } from '../../../hooks/useEmployees'
 import { formatNumber } from '../../../utils/format'
 import { mapStockError } from '../stockErrors'
 import { MOVEMENT_TYPES } from '../stockUtils'
-import { productOptions, useBranchQuantities, useEmployees } from '../useBranchData'
+import { productOptions, useBranchQuantities } from '../useBranchData'
 import ProductCombobox from './ProductCombobox'
 import { inputClass, outlineButtonClass, primaryButtonClass } from './styles'
 import { Field, ModalHeader, SegmentedControl, Stepper } from './ui'
@@ -183,24 +185,16 @@ function MovementModal({ isAdmin, branches, ownBranch, stocks, preset, onClose, 
               id={`${formId}-employee`}
               label="พนักงานที่ทำรายการ"
               required
-              hint={employeeStatus === 'error' ? 'โหลดรายชื่อพนักงานไม่สำเร็จ' : 'เฉพาะพนักงานของสาขาที่เลือก'}
+              hint="เฉพาะพนักงานของสาขาที่เลือก"
               error={errors.employee_id?.message}
             >
-              <select
+              <EmployeeSelect
                 id={`${formId}-employee`}
-                disabled={employeeStatus !== 'ready'}
+                employees={employees}
+                status={employeeStatus}
                 className={inputClass(errors.employee_id)}
                 {...register('employee_id', { required: 'กรุณาเลือกพนักงานที่ทำรายการ' })}
-              >
-                <option value="">
-                  {employeeStatus === 'loading' ? 'กำลังโหลด…' : employees.length ? 'เลือกพนักงาน' : 'ไม่มีพนักงานในสาขานี้'}
-                </option>
-                {employees.map((employee) => (
-                  <option key={employee.id} value={employee.id}>
-                    {employee.name}
-                  </option>
-                ))}
-              </select>
+              />
             </Field>
           </div>
 

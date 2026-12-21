@@ -1,12 +1,14 @@
 import { useId, useState } from 'react'
 import { FiAlertCircle, FiAlertTriangle } from 'react-icons/fi'
+import EmployeeSelect from '../../../components/EmployeeSelect'
 import { stockApi } from '../../../api/stockApi'
 import { useQuery } from '../../../hooks/useQuery'
 import { useToast } from '../../../hooks/useToast'
+import { useEmployees } from '../../../hooks/useEmployees'
 import { formatNumber } from '../../../utils/format'
 import { mapStockError } from '../stockErrors'
 import { fetchContainers } from '../stockUtils'
-import { useBranchQuantities, useEmployees } from '../useBranchData'
+import { useBranchQuantities } from '../useBranchData'
 import { inputClass, outlineButtonClass, primaryButtonClass } from './styles'
 import { Field, InfoBox } from './ui'
 
@@ -94,28 +96,16 @@ function OpenContainerForm({ isAdmin, branches, stock, defaultBranchId, onCancel
         id={`${formId}-employee`}
         label="พนักงานที่เปิดกระปุก"
         required
-        hint={employeeStatus === 'error' ? 'โหลดรายชื่อพนักงานไม่สำเร็จ' : 'เฉพาะพนักงานของสาขานี้'}
+        hint="เฉพาะพนักงานของสาขานี้"
       >
-        <select
+        <EmployeeSelect
           id={`${formId}-employee`}
+          employees={employees}
+          status={employeeStatus}
           value={employeeId}
-          disabled={employeeStatus !== 'ready'}
           onChange={(event) => setEmployeeId(event.target.value)}
           className={inputClass(false)}
-        >
-          <option value="">
-            {employeeStatus === 'loading'
-              ? 'กำลังโหลด…'
-              : employeeStatus === 'ready' && employees.length === 0
-                ? 'ไม่มีพนักงานในสาขานี้'
-                : 'เลือกพนักงาน'}
-          </option>
-          {employees.map((employee) => (
-            <option key={employee.id} value={employee.id}>
-              {employee.name}
-            </option>
-          ))}
-        </select>
+        />
       </Field>
 
       {openCount > 0 && (
