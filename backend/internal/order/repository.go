@@ -137,10 +137,12 @@ func (r *repository) Create(ctx context.Context, yymm, employeeID string, order 
 		return fmt.Errorf("order create: got %d seller lists for %d items", len(sellerIDs), len(items))
 	}
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// 1) ล็อกแถวสาขา (SELECT ... FOR UPDATE)
+		// 1) ล็อกแถวสาขา (SELECT ... FOR NO KEY UPDATE)
 		// คนอื่นที่ออกบิลสาขาเดียวกันพร้อมกันต้องรอจนเรา commit เลขจึงไม่ซ้ำ
+		// ห้ามใช้ FOR UPDATE: จะกันคนที่ลง stock_logs ของสาขานี้ด้วย (ติดตอนเช็ก foreign key)
+		// ถ้าคนนั้นถือล็อกสินค้าที่บิลนี้รออยู่ ก็จะรอกันเองจน deadlock
 		var branch models.Branch
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&branch, "id = ?", order.BranchID).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).First(&branch, "id = ?", order.BranchID).Error; err != nil {
 			return err
 		}
 
@@ -215,6 +217,8 @@ func (r *repository) Create(ctx context.Context, yymm, employeeID string, order 
 // deductSoldStock ลง stock_logs ชนิด sale 1 แถวต่อรายการสินค้า 1 บรรทัด
 // ล็อกแถวสินค้า (stocks) ก่อนเช็กยอด เพราะงานอื่นที่หักสต็อก (โอน ของเสีย ใช้ในบริการ) ล็อกแถวสินค้าเหมือนกัน
 // ล็อกเรียงตาม stock_id เสมอ บิลสองใบที่ขายสินค้าชุดเดียวกันพร้อมกันจึงไม่ล็อกสลับลำดับจน deadlock
+// ใช้ FOR NO KEY UPDATE เพราะตอนบันทึก order_items แต่ละบิลจับแถวสินค้าไว้แล้ว (foreign key)
+// ถ้าใช้ FOR UPDATE สองสาขาที่ขายสินค้าตัวเดียวกันพร้อมกันจะรอกันเอง
 // สินค้าตัวเดียวกันหลายบรรทัด รวมจำนวนก่อนเช็กยอด
 func deductSoldStock(tx *gorm.DB, branchID, employeeID string, items []models.OrderItem) error {
 	need := map[string]int{}
@@ -235,7 +239,7 @@ func deductSoldStock(tx *gorm.DB, branchID, employeeID string, items []models.Or
 
 	for _, id := range stockIDs {
 		var stock models.Stock
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "name").First(&stock, "id = ?", id).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).Select("id", "name").First(&stock, "id = ?", id).Error; err != nil {
 			return err
 		}
 		var available int
