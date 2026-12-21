@@ -4,14 +4,21 @@ package integration
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"sort"
 	"strings"
 	"testing"
 
+	"backend/internal/authentication"
 	branchaccount "backend/internal/branch-account"
+	"backend/internal/middleware"
 	"backend/internal/models"
 	_package "backend/package"
 
+	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/extractors"
+	"github.com/gofiber/fiber/v3/middleware/session"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/bcrypt"
@@ -168,4 +175,94 @@ func TestBranchAccount_ResetPassword_InvalidPassword(t *testing.T) {
 			assert.Equal(t, before, passwordHash(t, tx, user.ID), "รหัสในฐานข้อมูลต้องไม่เปลี่ยน")
 		})
 	}
+}
+
+// ---------- session ถูกตัดหลังรหัสเปลี่ยน (review PR #77) ----------
+
+// newSessionApp ประกอบ app แบบ main.go: session + AuthMiddleware ตัวจริง + lookup จริงบน tx ของเทสต์
+func newSessionApp(t *testing.T, tx *gorm.DB) *fiber.App {
+	t.Helper()
+	middleware.SetPasswordLookup(middleware.DBPasswordLookup(tx))
+	t.Cleanup(func() { middleware.SetPasswordLookup(nil) })
+
+	app := fiber.New()
+	app.Use(session.New(session.Config{Extractor: extractors.FromCookie("the_zins_session")}))
+	api := app.Group("/api")
+	authentication.NewHandler(authentication.NewService(authentication.NewRepository(tx))).RegisterRoutes(api)
+	branchaccount.NewHandler(newBranchAccountService(tx)).RegisterRoutes(api)
+	return app
+}
+
+// do ส่ง request (body = JSON หรือ "") พร้อม cookie แล้วคืน status กับ cookie ที่ได้กลับมา
+func do(t *testing.T, app *fiber.App, method, path, body string, cookies []*http.Cookie) (int, []*http.Cookie) {
+	t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	resp, err := app.Test(req)
+	require.NoError(t, err)
+	return resp.StatusCode, resp.Cookies()
+}
+
+func loginAs(t *testing.T, app *fiber.App, username, password string) []*http.Cookie {
+	t.Helper()
+	body, err := json.Marshal(map[string]string{"username": username, "password": password})
+	require.NoError(t, err)
+	status, cookies := do(t, app, http.MethodPost, "/api/auth/login", string(body), nil)
+	require.Equal(t, fiber.StatusOK, status, "login %s", username)
+	require.NotEmpty(t, cookies)
+	return cookies
+}
+
+func me(t *testing.T, app *fiber.App, cookies []*http.Cookie) int {
+	t.Helper()
+	status, _ := do(t, app, http.MethodGet, "/api/auth/me", "", cookies)
+	return status
+}
+
+// admin รีเซ็ตรหัส s1 → cookie เดิมของ s1 ใช้ไม่ได้, รหัสใหม่ login ได้, s2 ไม่โดนเตะ
+func TestBranchAccount_ResetKicksOldSession(t *testing.T) {
+	tx := newTx(t)
+	app := newSessionApp(t, tx)
+	b1, b2 := mkBranch(t, tx), mkBranch(t, tx)
+	s1 := mkUser(t, tx, "branch", &b1.ID)
+	s2 := mkUser(t, tx, "branch", &b2.ID)
+	admin := mkUser(t, tx, "admin", nil)
+
+	s1Cookies := loginAs(t, app, s1.Username, oldPassword)
+	s2Cookies := loginAs(t, app, s2.Username, oldPassword)
+	adminCookies := loginAs(t, app, admin.Username, oldPassword)
+	require.Equal(t, fiber.StatusOK, me(t, app, s1Cookies))
+
+	const newPassword = "new-password-1"
+	status, _ := do(t, app, http.MethodPost, "/api/branch-accounts/"+s1.ID+"/reset-password",
+		`{"new_password":"`+newPassword+`"}`, adminCookies)
+	require.Equal(t, fiber.StatusOK, status)
+
+	assert.Equal(t, fiber.StatusUnauthorized, me(t, app, s1Cookies), "session เก่าของ s1 ต้องใช้ไม่ได้")
+	assert.Equal(t, fiber.StatusOK, me(t, app, loginAs(t, app, s1.Username, newPassword)), "รหัสใหม่ login ได้")
+	assert.Equal(t, fiber.StatusOK, me(t, app, s2Cookies), "s2 ต้องไม่โดนเตะ")
+	assert.Equal(t, fiber.StatusOK, me(t, app, adminCookies), "admin ที่รีเซ็ตยังใช้ต่อได้")
+}
+
+// s1 login 2 เครื่อง → เปลี่ยนรหัสด้วยเครื่อง A → A ใช้ต่อได้, B ใช้ไม่ได้
+func TestAuth_ChangePasswordKeepsOnlyCurrentSession(t *testing.T) {
+	tx := newTx(t)
+	app := newSessionApp(t, tx)
+	b := mkBranch(t, tx)
+	s1 := mkUser(t, tx, "branch", &b.ID)
+
+	a := loginAs(t, app, s1.Username, oldPassword)
+	bCookies := loginAs(t, app, s1.Username, oldPassword)
+
+	status, _ := do(t, app, http.MethodPatch, "/api/auth/change-password",
+		`{"current_password":"`+oldPassword+`","new_password":"changed-password-1"}`, a)
+	require.Equal(t, fiber.StatusOK, status)
+
+	assert.Equal(t, fiber.StatusOK, me(t, app, a), "เครื่องที่เปลี่ยนรหัสใช้ต่อได้")
+	assert.Equal(t, fiber.StatusUnauthorized, me(t, app, bCookies), "อีกเครื่องต้องโดนเตะ")
 }
