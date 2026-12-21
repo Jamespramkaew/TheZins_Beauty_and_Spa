@@ -101,11 +101,13 @@ func (usageDeductor) DeductForUsage(tx *gorm.DB, in UsageDeduction) ([]Container
 
 // lockSingleUseStocks ล็อกแถวสินค้าของชิ้นเดียว เรียงตาม id เสมอ
 // ลำดับเดียวกับตอนขาย (order.deductSoldStock) การขายกับการใช้คอร์สพร้อมกันจึงไม่ deadlock
+// FOR NO KEY UPDATE: บิลขายจับแถวสินค้าไว้ตั้งแต่บันทึก order_items (foreign key) โดยไม่ได้เรียงลำดับ
+// ถ้าใช้ FOR UPDATE จะต้องรอบิลนั้น แล้วอาจรอกันเองจน deadlock
 // Unscoped: สินค้าที่ถูกลบไปแล้วยังตัดได้ เพราะลูกค้าซื้อคอร์สไปแล้ว
 func lockSingleUseStocks(tx *gorm.DB, stockIDs []string) ([]models.Stock, error) {
 	var stocks []models.Stock
 	err := tx.Unscoped().
-		Clauses(clause.Locking{Strength: "UPDATE"}).
+		Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).
 		Select("id", "name").
 		Where("id IN ? AND uses_per_unit = 1", stockIDs).
 		Order("id").

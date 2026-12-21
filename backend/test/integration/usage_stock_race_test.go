@@ -30,6 +30,8 @@ type raceFixture struct {
 	item   models.OrderItem
 	low    models.Stock // stock_id น้อยกว่า ต้องถูกล็อกก่อน
 	high   models.Stock
+
+	running *sync.WaitGroup // การใช้คอร์สที่ยังไม่จบ
 }
 
 func raceSetup(t *testing.T, balance int) raceFixture {
@@ -40,11 +42,13 @@ func raceSetup(t *testing.T, balance int) raceFixture {
 		t.Skipf("DB %q ไม่ใช่ DB ของ test (รัน make test-integration-isolated)", dbName)
 	}
 
-	var f raceFixture
+	f := raceFixture{running: &sync.WaitGroup{}}
 	var customer models.Customer
 	var order models.Order
 	// ลงทะเบียนก่อนสร้าง: สร้างค้างครึ่งทางก็ยังลบได้ (id ว่าง = ไม่ตรงแถวไหน)
+	// cleanup ทำย้อนลำดับ: tx ที่ test ถือไว้ถูก rollback ก่อน คนที่รออยู่จึงจบได้ แล้วค่อยลบข้อมูล
 	t.Cleanup(func() {
+		f.running.Wait()
 		for _, q := range []struct{ sql, id string }{
 			{"DELETE FROM stock_logs WHERE branch_id::text = ?", f.branch.ID},
 			{"DELETE FROM service_usages WHERE branch_id::text = ?", f.branch.ID},
@@ -97,16 +101,10 @@ func (f raceFixture) use(tx *gorm.DB) error {
 	return err
 }
 
-// goUse ใช้คอร์ส 1 ครั้งใน tx ของตัวเองที่อีก goroutine · รอให้จบก่อนลบข้อมูลเสมอแม้เทสต์จะพังกลางทาง
-func (f raceFixture) goUse(t *testing.T) <-chan error {
+// goUse ใช้คอร์ส 1 ครั้งใน tx ของตัวเองที่อีก goroutine
+func (f raceFixture) goUse() <-chan error {
 	done := make(chan error, 1)
-	var wg sync.WaitGroup
-	wg.Add(1)
-	t.Cleanup(wg.Wait)
-	go func() {
-		defer wg.Done()
-		done <- db.Transaction(f.use)
-	}()
+	f.running.Go(func() { done <- db.Transaction(f.use) })
 	return done
 }
 
@@ -158,7 +156,7 @@ func TestUsageStockRace_SecondUserWaitsThenSeesOutOfStock(t *testing.T) {
 
 	first, pid := holdTx(t)
 	require.NoError(t, f.use(first))
-	second := f.goUse(t)
+	second := f.goUse()
 	waitBlockedBy(t, pid, second)
 	require.NoError(t, first.Commit().Error)
 
@@ -174,7 +172,7 @@ func TestUsageStockRace_SecondUserGetsItWhenFirstRollsBack(t *testing.T) {
 
 	first, pid := holdTx(t)
 	require.NoError(t, f.use(first))
-	second := f.goUse(t)
+	second := f.goUse()
 	waitBlockedBy(t, pid, second)
 	require.NoError(t, first.Rollback().Error)
 
@@ -188,7 +186,7 @@ func TestUsageStockRace_LocksInSameOrderAsSales(t *testing.T) {
 
 	sale, pid := holdTx(t)
 	require.NoError(t, stocklog.LockStock(sale, f.low.ID))
-	usage := f.goUse(t)
+	usage := f.goUse()
 	waitBlockedBy(t, pid, usage)
 
 	// การใช้คอร์สรอ low อยู่ จึงต้องยังไม่ถือ high · NOWAIT = ถ้ามีคนถืออยู่ให้ error ทันที
@@ -197,6 +195,24 @@ func TestUsageStockRace_LocksInSameOrderAsSales(t *testing.T) {
 		"การใช้คอร์สล็อก high ก่อน low")
 	require.NoError(t, sale.Commit().Error)
 	require.NoError(t, waitDone(t, usage))
+}
+
+// บิลขายจับแถวสินค้าไว้ตั้งแต่ตอนบันทึก order_items (foreign key) ตามลำดับในบิล ไม่ได้เรียงตาม stock_id
+// ใช้คอร์สระหว่างนั้นต้องไม่ต้องรอบิล ไม่งั้นถือ low รอ high ขณะที่บิลถือ high รอ low
+func TestUsageStockRace_DoesNotWaitForSaleItems(t *testing.T) {
+	f := raceSetup(t, 5)
+
+	sale, _ := holdTx(t)
+	addLine := func(line int, stockID string) error {
+		item := stockLine(stockID, 1)
+		item.OrderID, item.LineNo = f.item.OrderID, line
+		return sale.Create(&item).Error
+	}
+	require.NoError(t, addLine(2, f.high.ID))
+	usage := f.goUse()
+	require.NoError(t, waitDone(t, usage), "การใช้คอร์สต้องเสร็จได้ทั้งที่บิลยังไม่ commit")
+	require.NoError(t, addLine(3, f.low.ID))
+	require.NoError(t, sale.Commit().Error)
 }
 
 // กดพร้อมกัน 8 คน มีของ 3 → สำเร็จ 3 คนพอดี ที่เหลือได้ข้อความของไม่พอ
