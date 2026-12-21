@@ -56,3 +56,42 @@ type ListUsagesQuery struct {
 	Page     string // ว่าง = 1
 	PageSize string // ว่าง = 20 สูงสุด 100
 }
+
+// วิธีคิดค่ามือ
+const (
+	ModeEach   = "each"   // ทุกคนได้ service_comm เต็ม
+	ModeSplit  = "split"  // หาร service_comm เท่ากัน เศษไปคนแรก
+	ModeCustom = "custom" // กรอกเองทุกคน ผลรวมต้อง = service_comm
+)
+
+const maxStaff = 5
+
+// RecordUsageRequest = body ของ POST /api/course-usages (branch_id มาจาก session เท่านั้น)
+type RecordUsageRequest struct {
+	OrderItemID    string             `json:"order_item_id"`
+	RequestID      string             `json:"request_id"` // client สร้างครั้งเดียวต่อการกดบันทึก กันส่งซ้ำ
+	CommissionMode string             `json:"commission_mode"`
+	Staff          []RecordStaffInput `json:"staff"`
+	Note           string             `json:"note"`
+}
+
+type RecordStaffInput struct {
+	EmployeeID string           `json:"employee_id"`
+	Commission *decimal.Decimal `json:"commission"` // ใช้เฉพาะ custom
+}
+
+// StaffCommission = ค่ามือที่บันทึกจริงของพนักงาน 1 คน
+type StaffCommission struct {
+	EmployeeID string          `json:"employee_id"`
+	Commission decimal.Decimal `json:"commission"`
+}
+
+// UsageResult = ผลการบันทึก (ส่งซ้ำรหัสเดิมได้หน้าตาเดียวกัน replayed = true)
+type UsageResult struct {
+	UsageID     string             `json:"usage_id"`
+	OrderItemID string             `json:"order_item_id"`
+	Remaining   int                `json:"remaining"`
+	Staff       []StaffCommission  `json:"staff"`
+	Warnings    []ContainerWarning `json:"warnings"`
+	Replayed    bool               `json:"replayed"`
+}

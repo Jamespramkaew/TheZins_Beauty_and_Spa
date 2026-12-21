@@ -7,6 +7,7 @@ import (
 	"sort"
 	"time"
 
+	"backend/internal/currentuser"
 	_package "backend/package"
 )
 
@@ -23,6 +24,7 @@ var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]
 type Service interface {
 	ListCustomerCourses(ctx context.Context, customerID string) ([]CustomerCourse, error)
 	ListCustomerUsages(ctx context.Context, customerID string, q ListUsagesQuery) ([]CourseUsage, _package.PageMeta, error)
+	RecordUsage(ctx context.Context, user *currentuser.CurrentUser, req RecordUsageRequest) (UsageResult, error)
 }
 
 type service struct {

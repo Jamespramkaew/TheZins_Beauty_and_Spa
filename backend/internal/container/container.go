@@ -84,7 +84,8 @@ func NewContainer(db *gorm.DB, cfg *config.Config) *Container {
 	branchAccountHandler := branchaccount.NewHandler(branchAccountService)
 
 	// Initialize Service Usage Module (คอร์สคงเหลือ / ประวัติการใช้ของลูกค้า)
-	serviceUsageRepository := serviceusage.NewRepository(db)
+	serviceUsageRepository := serviceusage.NewRepository(db,
+		serviceusage.NoopDeductor{}) // TODO(#56): เปลี่ยนเป็น stocklog เมื่อ merge
 	serviceUsageService := serviceusage.NewService(serviceUsageRepository)
 	serviceUsageHandler := serviceusage.NewHandler(serviceUsageService)
 

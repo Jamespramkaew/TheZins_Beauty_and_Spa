@@ -45,14 +45,17 @@ type Repository interface {
 	ListCustomerCourses(ctx context.Context, customerID string) ([]courseRow, error)
 	ListCustomerUsages(ctx context.Context, customerID string, page, pageSize int) ([]usageRow, int64, error)
 	ListUsageStaff(ctx context.Context, usageIDs []string) ([]staffRow, error)
+	RecordUsage(ctx context.Context, branchID string, req RecordUsageRequest) (UsageResult, error)
 }
 
 type repository struct {
-	db *gorm.DB
+	db       *gorm.DB
+	deductor StockDeductor
 }
 
-func NewRepository(db *gorm.DB) Repository {
-	return &repository{db: db}
+// NewRepository รับตัวตัดสต็อกจากข้างนอก (เทสต์ใส่ตัวปลอมที่คืน error ได้)
+func NewRepository(db *gorm.DB, deductor StockDeductor) Repository {
+	return &repository{db: db, deductor: deductor}
 }
 
 func (r *repository) CustomerExists(ctx context.Context, customerID string) (bool, error) {

@@ -1,6 +1,7 @@
 package serviceusage
 
 import (
+	"backend/internal/currentuser"
 	"backend/internal/middleware"
 	_package "backend/package"
 
@@ -8,6 +9,8 @@ import (
 )
 
 const module = "service-usage"
+
+var errLoginRequired = _package.NewAppError("Login required", _package.CodeUnauthorized, "")
 
 type Handler struct {
 	service Service
@@ -26,6 +29,28 @@ func (h *Handler) RegisterRoutes(router fiber.Router) {
 func (h *Handler) registerRoutes(router fiber.Router, auth fiber.Handler) {
 	router.Get("/customers/:id/courses", auth, h.ListCustomerCourses)
 	router.Get("/customers/:id/course-usages", auth, h.ListCustomerUsages)
+	router.Post("/course-usages", auth, middleware.ReqEmptyCheck, h.RecordUsage)
+}
+
+// RecordUsage POST /api/course-usages (เฉพาะบัญชีสาขา) สร้างใหม่ 201 · ส่งซ้ำรหัสเดิม 200
+func (h *Handler) RecordUsage(c fiber.Ctx) error {
+	user, ok := currentuser.FromCtx(c)
+	if !ok {
+		return _package.SendError(c, errLoginRequired, module)
+	}
+	var req RecordUsageRequest
+	if err := c.Bind().Body(&req); err != nil {
+		return _package.SendBadBody(c, err)
+	}
+	result, err := h.service.RecordUsage(c.Context(), user, req)
+	if err != nil {
+		return _package.SendError(c, err, module)
+	}
+	status, msg := fiber.StatusCreated, "Course usage recorded successfully"
+	if result.Replayed {
+		status, msg = fiber.StatusOK, "Course usage already recorded"
+	}
+	return _package.SendJSON(c, status, _package.SuccessResponse(msg, result))
 }
 
 // ListCustomerCourses GET /api/customers/:id/courses
