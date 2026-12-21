@@ -176,6 +176,9 @@ func setupRoute(app *fiber.App, c *container.Container) {
 	// Register Branch Account Routes (admin เท่านั้น: ด่านอยู่ที่ group ใน handler)
 	c.BranchAccountHandler.RegisterRoutes(api)
 
+	// Register Service Usage Routes (คอร์สของลูกค้า + ประวัติการใช้)
+	c.ServiceUsageHandler.RegisterRoutes(api)
+
 	// 404 Handler
 	app.Use(func(c fiber.Ctx) error {
 		return _package.SendJSON(c, fiber.StatusNotFound,
