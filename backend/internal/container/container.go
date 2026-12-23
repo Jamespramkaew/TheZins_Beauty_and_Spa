@@ -4,6 +4,7 @@ package container
 
 import (
 	"backend/config"
+	"backend/internal/appointment"
 	"backend/internal/authentication"
 	"backend/internal/branch"
 	branchaccount "backend/internal/branch-account"
@@ -36,6 +37,7 @@ type Container struct {
 	BranchAccountHandler  *branchaccount.Handler
 	ServiceUsageHandler   *serviceusage.Handler
 	RoomHandler           *room.Handler
+	AppointmentHandler    *appointment.Handler
 }
 
 func NewContainer(db *gorm.DB, cfg *config.Config) *Container {
@@ -99,6 +101,11 @@ func NewContainer(db *gorm.DB, cfg *config.Config) *Container {
 	roomService := room.NewService(roomRepository, branchRepository) // branch: ตรวจสาขาตอนเพิ่มห้อง
 	roomHandler := room.NewHandler(roomService)
 
+	// Initialize Appointment Module (คิวรายวัน · บัญชีสาขาเห็นแค่สาขาตัวเอง)
+	appointmentRepository := appointment.NewRepository(db)
+	appointmentService := appointment.NewService(appointmentRepository)
+	appointmentHandler := appointment.NewHandler(appointmentService)
+
 	return &Container{
 		DB:                    db,
 		AuthHandler:           authHandler,
@@ -113,6 +120,7 @@ func NewContainer(db *gorm.DB, cfg *config.Config) *Container {
 		BranchAccountHandler:  branchAccountHandler,
 		ServiceUsageHandler:   serviceUsageHandler,
 		RoomHandler:           roomHandler,
+		AppointmentHandler:    appointmentHandler,
 	}
 }
 

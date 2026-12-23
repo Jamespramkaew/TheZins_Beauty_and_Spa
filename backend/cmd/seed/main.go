@@ -68,6 +68,16 @@ func main() {
 	}
 	log.Println("✅ Seeded rooms")
 
+	if err := database.SeedCustomers(db); err != nil {
+		log.Fatalf("Failed to seed customers: %v", err)
+	}
+	log.Println("✅ Seeded customers")
+
+	if err := database.SeedAppointments(db); err != nil {
+		log.Fatalf("Failed to seed appointments: %v", err)
+	}
+	log.Println("✅ Seeded appointments (today and tomorrow, Thai time)")
+
 	if err := database.SeedCourses(db); err != nil {
 		log.Fatalf("Failed to seed courses: %v", err)
 	}
