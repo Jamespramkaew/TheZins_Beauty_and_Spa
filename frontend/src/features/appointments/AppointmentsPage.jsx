@@ -1,38 +1,45 @@
 import { useMemo, useState } from 'react'
-import { FiInfo, FiRefreshCw } from 'react-icons/fi'
+import { FiInfo, FiPlus, FiRefreshCw } from 'react-icons/fi'
 import { Link, useSearchParams } from 'react-router-dom'
 import { appointmentApi } from '../../api/appointmentApi'
 import { branchApi } from '../../api/branchApi'
 import { roomApi } from '../../api/roomApi'
 import Toggle from '../../components/ui/Toggle'
 import { useAuth } from '../../hooks/useAuth'
+import { useEmployees } from '../../hooks/useEmployees'
 import { useQuery } from '../../hooks/useQuery'
 import { formatNumber } from '../../utils/format'
-import { filterSelectClass } from '../stocks/components/styles'
+import { filterSelectClass, primaryButtonClass } from '../stocks/components/styles'
 import { EmptyState, InfoBox, LoadError } from '../stocks/components/ui'
 import AgendaList from './components/AgendaList'
 import AppointmentDrawer from './components/AppointmentDrawer'
+import BookingFormModal from './components/BookingFormModal'
 import DayNavigator from './components/DayNavigator'
 import ScheduleGrid from './components/ScheduleGrid'
 import {
   countByStatus,
+  defaultStart,
   formatLongDate,
   isValidDate,
   relativeDayLabel,
   roomColumns,
   STATUS,
   STATUS_ORDER,
+  thaiDateOf,
   thaiToday,
 } from './appointmentUtils'
 
-// Daily schedule of one branch: rooms × time. Branch accounts see their own branch;
-// admin picks a branch. ?date= and ?branch= live in the URL so a refresh keeps the view.
+// Daily schedule of one branch: rooms × time. Branch accounts see their own branch and book from here
+// (button or a click on an empty slot); admin picks a branch and only looks — the API lets branch accounts book.
+// ?date= and ?branch= live in the URL so a refresh keeps the view.
 function AppointmentsPage() {
   const { user } = useAuth()
   const isAdmin = user.role === 'admin'
+  const isBranch = user.role === 'branch' && Boolean(user.branch_id)
   const [searchParams, setSearchParams] = useSearchParams()
   const [showCancelled, setShowCancelled] = useState(false)
   const [openId, setOpenId] = useState(null)
+  const [booking, setBooking] = useState(null) // { date, roomId?, start } while the form is open
 
   const dateParam = searchParams.get('date')
   const date = isValidDate(dateParam) ? dateParam : thaiToday()
@@ -60,6 +67,11 @@ function AppointmentsPage() {
   const shown = showCancelled ? all : all.filter((appointment) => appointment.status !== 'cancelled')
   const columns = useMemo(() => roomColumns(rooms.data ?? [], all), [rooms.data, all])
   const opened = all.find((appointment) => appointment.id === openId)
+  const { employees, status: employeeStatus } = useEmployees(isBranch ? user.branch_id : null, false)
+  const openRooms = columns.filter((room) => room.is_active && (rooms.data ?? []).some((item) => item.id === room.id))
+  const today = thaiToday()
+  // Past days are history: no booking from the grid; the button jumps to today
+  const canBookHere = isBranch && date >= today
 
   const loadError = day.error || rooms.error || (isAdmin && branchesQuery.error)
   const loaded = day.loaded && rooms.loaded
@@ -82,6 +94,18 @@ function AppointmentsPage() {
     if (branchesQuery.error) branchesQuery.reload()
   }
 
+  const startBooking = (preset = {}) => {
+    const bookingDate = preset.date ?? (date >= today ? date : today)
+    setBooking({ date: bookingDate, start: defaultStart(bookingDate), ...preset })
+  }
+  const onBooked = (appointment) => {
+    setBooking(null)
+    const bookedDate = thaiDateOf(appointment.start_at)
+    if (bookedDate === date) day.reload()
+    else setParam('date', bookedDate === today ? '' : bookedDate)
+    setOpenId(appointment.id)
+  }
+
   return (
     <div className="mx-auto max-w-[1400px] space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -99,6 +123,12 @@ function AppointmentsPage() {
             )}
           </p>
         </div>
+        {isBranch && (
+          <button type="button" onClick={() => startBooking()} disabled={!loaded} className={primaryButtonClass}>
+            <FiPlus className="size-4" />
+            จองคิว
+          </button>
+        )}
       </div>
 
       <div className="flex flex-wrap items-center gap-3 rounded-card border border-line bg-white p-3">
@@ -157,11 +187,18 @@ function AppointmentsPage() {
               <div className="mb-3">
                 <InfoBox icon={FiInfo}>
                   {all.length === 0 ? 'ยังไม่มีคิวในวันนี้' : 'วันนี้มีแต่คิวที่ยกเลิก — เปิด “แสดงคิวที่ยกเลิก” เพื่อดู'}
+                  {all.length === 0 && canBookHere && ' — กด “จองคิว” หรือกดช่องว่างในตารางเพื่อจอง'}
                 </InfoBox>
               </div>
             )}
             <div className="hidden md:block">
-              <ScheduleGrid date={date} rooms={columns} appointments={shown} onOpen={(appointment) => setOpenId(appointment.id)} />
+              <ScheduleGrid
+                date={date}
+                rooms={columns}
+                appointments={shown}
+                onOpen={(appointment) => setOpenId(appointment.id)}
+                onSlot={canBookHere ? (roomId, start) => startBooking({ date, roomId, start }) : undefined}
+              />
             </div>
             <div className="md:hidden">
               <AgendaList appointments={shown} onOpen={(appointment) => setOpenId(appointment.id)} />
@@ -171,6 +208,19 @@ function AppointmentsPage() {
       </div>
 
       {opened && <AppointmentDrawer appointment={opened} date={date} onClose={() => setOpenId(null)} />}
+
+      {booking && (
+        <BookingFormModal
+          preset={booking}
+          rooms={openRooms}
+          employees={employees}
+          employeeStatus={employeeStatus}
+          day={{ date, appointments: all }}
+          branchName={branch ? `${branch.code} · ${branch.name}` : ''}
+          onClose={() => setBooking(null)}
+          onBooked={onBooked}
+        />
+      )}
     </div>
   )
 }

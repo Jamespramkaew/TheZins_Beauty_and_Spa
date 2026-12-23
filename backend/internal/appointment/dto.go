@@ -57,3 +57,15 @@ type StaffInfo struct {
 	Role     string `json:"role"`
 	IsActive bool   `json:"is_active"`
 }
+
+// CreateAppointmentRequest body ของ POST /api/appointments (บัญชีสาขาเท่านั้น · สาขามาจากผู้ใช้ ไม่ได้มาจาก body)
+// เวลาเป็นข้อความ RFC 3339 ที่มีโซนเวลา เช่น "2026-12-24T10:00:00+07:00" (ตรวจเองใน service ให้ error อ่านง่าย)
+// คิวใหม่เป็น booked เสมอ
+type CreateAppointmentRequest struct {
+	CustomerID string   `json:"customer_id"`
+	RoomID     string   `json:"room_id"`
+	StartAt    string   `json:"start_at"`
+	EndAt      string   `json:"end_at"`
+	StaffIDs   []string `json:"staff_ids"` // ไม่บังคับ · ไม่ซ้ำ · พนักงานที่ทำงานอยู่ของสาขานี้
+	Note       string   `json:"note"`      // ไม่บังคับ
+}

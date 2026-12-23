@@ -6,7 +6,10 @@ import {
   gridHours,
   layoutLanes,
   minutesIntoDay,
+  hhmm,
   nowMinutes,
+  SLOT_MINUTES,
+  snapStart,
   statusMeta,
   thaiToday,
 } from '../appointmentUtils'
@@ -16,7 +19,8 @@ const MIN_PX = HOUR_PX / 60
 const RULER_PX = 56 // width of the time ruler on the left
 
 // Desktop timeline: one column per room, one row per hour · blocks positioned by start/end time
-function ScheduleGrid({ date, rooms, appointments, onOpen }) {
+// onSlot(roomId, minutes) = click on an empty spot of an open room (omit = read-only, e.g. admin or a past day)
+function ScheduleGrid({ date, rooms, appointments, onOpen, onSlot }) {
   const { startHour, endHour } = gridHours(appointments, date)
   const hours = Array.from({ length: endHour - startHour }, (_, index) => startHour + index)
   const height = hours.length * HOUR_PX
@@ -73,7 +77,9 @@ function ScheduleGrid({ date, rooms, appointments, onOpen }) {
               items={layoutLanes(byRoom.get(room.id) ?? [])}
               date={date}
               top={top}
+              startHour={startHour}
               onOpen={onOpen}
+              onSlot={onSlot && room.is_active ? (minutes) => onSlot(room.id, minutes) : undefined}
             />
           ))}
 
@@ -84,9 +90,35 @@ function ScheduleGrid({ date, rooms, appointments, onOpen }) {
   )
 }
 
-function RoomColumn({ items, date, top, onOpen }) {
+function RoomColumn({ items, date, top, startHour, onOpen, onSlot }) {
+  const [hover, setHover] = useState(null) // slot start under the mouse, in minutes
+  // Pointer y → slot start · only on the empty background, not on a booking block
+  const slotAt = (event) => {
+    if (event.target !== event.currentTarget) return null
+    const y = event.clientY - event.currentTarget.getBoundingClientRect().top
+    return snapStart(startHour * 60 + y / MIN_PX)
+  }
+  const slotHandlers = onSlot
+    ? {
+        onMouseMove: (event) => setHover(slotAt(event)),
+        onMouseLeave: () => setHover(null),
+        onClick: (event) => {
+          const minutes = slotAt(event)
+          if (minutes != null) onSlot(minutes)
+        },
+      }
+    : {}
   return (
-    <div className="relative min-w-[180px] flex-1 border-l border-line">
+    <div className={`relative min-w-[180px] flex-1 border-l border-line ${onSlot ? 'cursor-pointer' : ''}`} {...slotHandlers}>
+      {hover != null && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-1 z-0 flex items-start rounded-md border border-dashed border-primary/40 bg-primary/[0.04] px-2 py-0.5 text-[11px] font-medium text-primary"
+          style={{ top: top(hover) + 1, height: SLOT_MINUTES * 2 * MIN_PX - 2 }}
+        >
+          + จอง {hhmm(hover)}
+        </div>
+      )}
       {items.map(({ appointment, lane, lanes }) => {
         const start = Math.max(minutesIntoDay(appointment.start_at, date), 0)
         const end = Math.min(minutesIntoDay(appointment.end_at, date), 24 * 60)

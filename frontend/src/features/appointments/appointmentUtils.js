@@ -39,6 +39,7 @@ export const statusMeta = (status) => STATUS[status] ?? STATUS.booked
 // --- Thai calendar day (the shop's day, whatever the browser's timezone) ---
 const thaiDateFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Bangkok' })
 export const thaiToday = () => thaiDateFormatter.format(new Date()) // YYYY-MM-DD
+export const thaiDateOf = (iso) => thaiDateFormatter.format(new Date(iso)) // Thai day an ISO time falls on
 export const shiftDate = (date, days) => dayjs(date).add(days, 'day').format('YYYY-MM-DD')
 export const isValidDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value ?? '') && dayjs(value).isValid()
 
@@ -135,4 +136,52 @@ export function countByStatus(appointments) {
     counts[appointment.status] = (counts[appointment.status] ?? 0) + 1
   })
   return counts
+}
+
+// --- Booking form ---
+export const OPEN_MINUTES = OPEN_HOUR * 60
+export const CLOSE_MINUTES = CLOSE_HOUR * 60
+export const SLOT_MINUTES = 15
+export const MAX_NOTE_CHARS = 500 // backend limit, counted in characters
+export const charCount = (text) => Array.from(text).length
+
+// "10:30" ↔ 630
+export const hhmm = (minutes) => `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`
+// Thai wall time of `date` → RFC 3339 for the API
+export const toApiTime = (date, minutes) => `${date}T${hhmm(minutes)}:00+07:00`
+
+// Start times 10:00, 10:15 … 19:45 (the last slot that still fits 15 minutes before closing)
+export const START_OPTIONS = Array.from(
+  { length: (CLOSE_MINUTES - OPEN_MINUTES) / SLOT_MINUTES },
+  (_, index) => OPEN_MINUTES + index * SLOT_MINUTES,
+)
+const DURATIONS = [30, 45, 60, 75, 90, 120, 150, 180, 240]
+// Only lengths that end by closing time (20:00) · always at least the slot that's left
+export const durationOptions = (start) => {
+  const fits = DURATIONS.filter((minutes) => start + minutes <= CLOSE_MINUTES)
+  return fits.length ? fits : [CLOSE_MINUTES - start]
+}
+export const formatDuration = (minutes) =>
+  [Math.floor(minutes / 60) && `${Math.floor(minutes / 60)} ชม.`, minutes % 60 && `${minutes % 60} นาที`].filter(Boolean).join(' ')
+
+// Round down to a slot and keep it inside opening hours (clicking the grid at 14:37 → 14:30)
+export const snapStart = (minutes) =>
+  Math.min(Math.max(Math.floor(minutes / SLOT_MINUTES) * SLOT_MINUTES, OPEN_MINUTES), CLOSE_MINUTES - SLOT_MINUTES)
+
+// First slot that hasn't started yet when booking today · 10:00 on other days
+export const defaultStart = (date) => {
+  if (date !== thaiToday()) return OPEN_MINUTES
+  const next = Math.ceil(nowMinutes(date) / SLOT_MINUTES) * SLOT_MINUTES
+  return next >= CLOSE_MINUTES ? OPEN_MINUTES : Math.max(next, OPEN_MINUTES)
+}
+
+// Appointments in `roomId` that would block [start, end) — booked / done only, like the database rule
+export function clashes(appointments, date, roomId, start, end) {
+  return appointments.filter(
+    (appointment) =>
+      appointment.room.id === roomId &&
+      (appointment.status === 'booked' || appointment.status === 'done') &&
+      minutesIntoDay(appointment.start_at, date) < end &&
+      minutesIntoDay(appointment.end_at, date) > start,
+  )
 }

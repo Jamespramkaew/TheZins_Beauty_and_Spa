@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"backend/internal/currentuser"
 	"backend/internal/models"
@@ -19,8 +20,15 @@ var bangkok = time.FixedZone("Asia/Bangkok", 7*60*60)
 
 const dateLayout = "2006-01-02"
 
+const (
+	maxStaff     = 10             // พนักงานต่อคิว
+	maxNoteChars = 500            // หมายเหตุ นับเป็นตัวอักษร
+	maxDuration  = 12 * time.Hour // กันพิมพ์วันผิด เช่น จบวันถัดไป
+)
+
 type Service interface {
 	ListByDay(ctx context.Context, user *currentuser.CurrentUser, q ListAppointmentsQuery) (DayAppointments, error)
+	Create(ctx context.Context, user *currentuser.CurrentUser, req CreateAppointmentRequest) (AppointmentResponse, error)
 }
 
 type service struct {
@@ -34,6 +42,16 @@ func NewService(repository Repository) Service {
 
 func invalid(format string, args ...any) error {
 	return _package.NewAppError("Invalid request", _package.CodeValidation, fmt.Sprintf(format, args...))
+}
+
+// ErrBranchOnly จองคิวได้เฉพาะบัญชีสาขา (admin ไม่ผูกสาขา จึงไม่รู้ว่าจองให้สาขาไหน)
+var ErrBranchOnly = _package.NewAppError("Branch account required", _package.CodeForbidden,
+	"Only branch accounts can book appointments")
+
+// roomTaken ห้องนี้มีคิว (จองไว้ / มาแล้ว) เวลาทับอยู่
+func roomTaken() error {
+	return _package.NewAppError("Room is already booked", _package.CodeConflict,
+		"room is already booked for this time")
 }
 
 // ListByDay คิวของวันเดียว (ตามเวลาไทย) ทุกสถานะ
@@ -77,6 +95,114 @@ func (s *service) ListByDay(ctx context.Context, user *currentuser.CurrentUser, 
 		items = append(items, toResponse(a, staff[a.ID]))
 	}
 	return DayAppointments{Date: day.Format(dateLayout), Appointments: items}, nil
+}
+
+// Create จองคิว 1 คิว (บัญชีสาขาเท่านั้น) · ตรวจรูปแบบที่นี่ (ไม่แตะ DB) แล้วให้ repository ตรวจกับข้อมูลจริงและบันทึกใน tx เดียว
+// คืนคิวที่บันทึกแล้ว หน้าตาเดียวกับ GET /api/appointments
+func (s *service) Create(ctx context.Context, user *currentuser.CurrentUser, req CreateAppointmentRequest) (AppointmentResponse, error) {
+	var empty AppointmentResponse
+	if user == nil || user.Role != "branch" || user.BranchID == nil || *user.BranchID == "" {
+		return empty, ErrBranchOnly
+	}
+	in, err := s.validateCreate(req)
+	if err != nil {
+		return empty, err
+	}
+	in.BranchID = *user.BranchID
+
+	id, err := s.repository.Create(ctx, in)
+	if err != nil {
+		return empty, err
+	}
+	a, err := s.repository.FindByID(ctx, id)
+	if err != nil {
+		return empty, err
+	}
+	if a == nil {
+		return empty, fmt.Errorf("appointment %s not found right after create", id)
+	}
+	staff, err := s.repository.StaffOf(ctx, []string{id})
+	if err != nil {
+		return empty, err
+	}
+	return toResponse(*a, staff[id]), nil
+}
+
+// validateCreate ตรวจรูปแบบ body (ยังไม่แตะ DB) แล้วแปลงเป็น NewAppointment (ยังไม่มี BranchID)
+func (s *service) validateCreate(req CreateAppointmentRequest) (NewAppointment, error) {
+	var in NewAppointment
+
+	in.CustomerID = strings.TrimSpace(req.CustomerID)
+	if in.CustomerID == "" {
+		return in, invalid("customer_id is required")
+	}
+	if !uuidPattern.MatchString(in.CustomerID) {
+		return in, invalid("customer_id must be a valid UUID")
+	}
+	in.RoomID = strings.TrimSpace(req.RoomID)
+	if in.RoomID == "" {
+		return in, invalid("room_id is required")
+	}
+	if !uuidPattern.MatchString(in.RoomID) {
+		return in, invalid("room_id must be a valid UUID")
+	}
+
+	start, err := parseTime("start_at", req.StartAt)
+	if err != nil {
+		return in, err
+	}
+	end, err := parseTime("end_at", req.EndAt)
+	if err != nil {
+		return in, err
+	}
+	if !end.After(start) {
+		return in, invalid("end_at must be after start_at")
+	}
+	if end.Sub(start) > maxDuration {
+		return in, invalid("an appointment can be at most %d hours long", int(maxDuration.Hours()))
+	}
+	// คิวที่จบไปแล้วจองไม่ได้ · คิวที่เริ่มไปแล้วแต่ยังไม่จบ (ลูกค้า walk-in) จองได้
+	if !end.After(s.now()) {
+		return in, invalid("end_at must be in the future")
+	}
+	in.StartAt, in.EndAt = start, end
+
+	if len(req.StaffIDs) > maxStaff {
+		return in, invalid("staff_ids can have at most %d employees", maxStaff)
+	}
+	seen := make(map[string]bool, len(req.StaffIDs))
+	in.StaffIDs = make([]string, 0, len(req.StaffIDs))
+	for i, raw := range req.StaffIDs {
+		id := strings.TrimSpace(raw)
+		if !uuidPattern.MatchString(id) {
+			return in, invalid("staff_ids[%d] must be a valid UUID", i)
+		}
+		key := strings.ToLower(id)
+		if seen[key] {
+			return in, invalid("staff_ids[%d] is a duplicate", i)
+		}
+		seen[key] = true
+		in.StaffIDs = append(in.StaffIDs, id)
+	}
+
+	in.Note = strings.TrimSpace(req.Note)
+	if utf8.RuneCountInString(in.Note) > maxNoteChars {
+		return in, invalid("note must be at most %d characters", maxNoteChars)
+	}
+	return in, nil
+}
+
+// parseTime RFC 3339 ที่ต้องมีโซนเวลา (Z หรือ +07:00) · ไม่มีโซน = 400 เพราะเดาไม่ได้ว่าเวลาไหน
+func parseTime(field, raw string) (time.Time, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}, invalid("%s is required", field)
+	}
+	t, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}, invalid("%s must be an RFC 3339 time with a timezone, e.g. 2026-12-24T10:00:00+07:00", field)
+	}
+	return t, nil
 }
 
 // parseDate YYYY-MM-DD → เที่ยงคืนเวลาไทยของวันนั้น · ว่าง = วันนี้ (เวลาไทย)
