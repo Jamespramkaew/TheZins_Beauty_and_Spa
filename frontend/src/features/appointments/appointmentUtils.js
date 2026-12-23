@@ -72,8 +72,8 @@ export const customerName = (customer) => [customer?.fname, customer?.lname].fil
 // Nickname first — that's how staff call the customer at the counter
 export const customerShortName = (customer) => customer?.nickname || customer?.fname || '–'
 
-// Grid hours: shop hours 09:00–20:00, stretched to fit any appointment outside them
-const OPEN_HOUR = 9
+// Grid hours: the shop is open 10:00–20:00 every day; the grid stretches to fit any appointment outside them
+const OPEN_HOUR = 10
 const CLOSE_HOUR = 20
 export function gridHours(appointments, date) {
   let start = OPEN_HOUR * 60
