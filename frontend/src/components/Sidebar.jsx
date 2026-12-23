@@ -3,6 +3,7 @@ import { NavLink, useLocation } from 'react-router-dom'
 import {
   LuChevronDown,
   LuClipboardList,
+  LuDoorOpen,
   LuIdCard,
   LuLayoutGrid,
   LuLogOut,
@@ -33,6 +34,7 @@ const menuGroups = [
     label: 'ADVANCE',
     items: [
       { to: '/employees', label: 'Employee', icon: LuIdCard },
+      { to: '/rooms', label: 'Rooms', icon: LuDoorOpen, adminOnly: true },
       { to: '/branch-accounts', label: 'Branch Account', icon: LuStore, adminOnly: true },
     ],
   },

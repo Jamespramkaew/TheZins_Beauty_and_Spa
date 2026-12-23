@@ -14,6 +14,7 @@ import LoginPage from '../features/auth/LoginPage'
 import RequireAuth from '../features/auth/RequireAuth'
 import RequireAdmin from '../features/auth/RequireAdmin'
 import BranchAccountsPage from '../features/branch-accounts/BranchAccountsPage'
+import RoomsPage from '../features/rooms/RoomsPage'
 
 export const router = createBrowserRouter([
   // Login is the entry page of the system
@@ -40,6 +41,16 @@ export const router = createBrowserRouter([
       { path: 'stocks', element: <StocksPage />, handle: { title: 'Stocks & Stock-Logs' } },
       { path: 'courses', element: <CoursesPage />, handle: { title: 'Courses' } },
       { path: 'employees', element: <EmployeesPage />, handle: { title: 'Employee' } },
+      {
+        // Admin only: a branch account typing the URL is sent back to /overview
+        path: 'rooms',
+        element: (
+          <RequireAdmin>
+            <RoomsPage />
+          </RequireAdmin>
+        ),
+        handle: { title: 'Rooms' },
+      },
       {
         // Admin only: a branch account typing the URL is sent back to /overview
         path: 'branch-accounts',
