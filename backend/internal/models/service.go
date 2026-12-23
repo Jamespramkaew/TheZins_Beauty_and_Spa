@@ -44,6 +44,7 @@ type ServiceUsage struct {
 	Branch       *Branch             `gorm:"foreignKey:BranchID" json:"branch,omitempty"`
 	UsedAt       time.Time           `gorm:"not null;index;autoCreateTime" json:"used_at"`
 	Note         string              `gorm:"type:text" json:"note"`
+	RequestID    *string             `gorm:"type:uuid;uniqueIndex:uq_service_usages_request_id" json:"request_id"` // กันบันทึกซ้ำ null = แถวเก่า
 }
 
 func (ServiceUsage) TableName() string { return "service_usages" }
