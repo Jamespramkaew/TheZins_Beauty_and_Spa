@@ -69,3 +69,19 @@ type CreateAppointmentRequest struct {
 	StaffIDs   []string `json:"staff_ids"` // ไม่บังคับ · ไม่ซ้ำ · พนักงานที่ทำงานอยู่ของสาขานี้
 	Note       string   `json:"note"`      // ไม่บังคับ
 }
+
+// UpdateAppointmentRequest body ของ PATCH /api/appointments/:id (บัญชีสาขา · เฉพาะคิวที่ยัง booked)
+// ไม่ส่ง (หรือส่ง null) = ไม่แก้ช่องนั้น · รูปแบบของแต่ละช่องเหมือนตอนจอง
+type UpdateAppointmentRequest struct {
+	CustomerID *string   `json:"customer_id"`
+	RoomID     *string   `json:"room_id"`
+	StartAt    *string   `json:"start_at"` // ส่งคู่กับ end_at เสมอ
+	EndAt      *string   `json:"end_at"`
+	StaffIDs   *[]string `json:"staff_ids"` // รายชื่อใหม่ทั้งชุด · [] = เอาพนักงานออกหมด
+	Note       *string   `json:"note"`      // "" = ลบหมายเหตุ
+}
+
+// UpdateStatusRequest body ของ PATCH /api/appointments/:id/status
+type UpdateStatusRequest struct {
+	Status string `json:"status"` // done | cancelled | no-show
+}

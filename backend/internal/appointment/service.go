@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -29,6 +30,9 @@ const (
 type Service interface {
 	ListByDay(ctx context.Context, user *currentuser.CurrentUser, q ListAppointmentsQuery) (DayAppointments, error)
 	Create(ctx context.Context, user *currentuser.CurrentUser, req CreateAppointmentRequest) (AppointmentResponse, error)
+	Update(ctx context.Context, user *currentuser.CurrentUser, id string, req UpdateAppointmentRequest) (AppointmentResponse, error)
+	UpdateStatus(ctx context.Context, user *currentuser.CurrentUser, id string, req UpdateStatusRequest) (AppointmentResponse, error)
+	Delete(ctx context.Context, user *currentuser.CurrentUser, id string) error
 }
 
 type service struct {
@@ -48,10 +52,36 @@ func invalid(format string, args ...any) error {
 var ErrBranchOnly = _package.NewAppError("Branch account required", _package.CodeForbidden,
 	"Only branch accounts can book appointments")
 
+// ErrBranchOnlyChange แก้ / เปลี่ยนสถานะ / ลบคิว ได้เฉพาะบัญชีสาขาเจ้าของคิว (admin ดูได้อย่างเดียว)
+var ErrBranchOnlyChange = _package.NewAppError("Branch account required", _package.CodeForbidden,
+	"Only branch accounts can change appointments")
+
 // roomTaken ห้องนี้มีคิว (จองไว้ / มาแล้ว) เวลาทับอยู่
 func roomTaken() error {
 	return _package.NewAppError("Room is already booked", _package.CodeConflict,
 		"room is already booked for this time")
+}
+
+// notFound ไม่มีคิวนี้ หรือเป็นคิวของสาขาอื่น (ตอบเหมือนกัน ไม่บอกว่าคิวของสาขาอื่นมีอยู่จริง)
+func notFound(id string) error {
+	return _package.NewAppError("Appointment not found", _package.CodeNotFound,
+		fmt.Sprintf("appointment not found: %s", id))
+}
+
+// notBooked คิวจบไปแล้ว (มาแล้ว / ไม่มา / ยกเลิก) เป็นประวัติ แก้หรือลบไม่ได้
+func notBooked(status string) error {
+	return _package.NewAppError("Appointment is closed", _package.CodeConflict,
+		fmt.Sprintf("only booked appointments can be changed (current status: %s)", status))
+}
+
+func endInPast() error { return invalid("end_at must be in the future") }
+
+// branchOf สาขาของบัญชีสาขา · admin หรือบัญชีที่ไม่ผูกสาขา = false
+func branchOf(user *currentuser.CurrentUser) (string, bool) {
+	if user == nil || user.Role != "branch" || user.BranchID == nil || *user.BranchID == "" {
+		return "", false
+	}
+	return *user.BranchID, true
 }
 
 // ListByDay คิวของวันเดียว (ตามเวลาไทย) ทุกสถานะ
@@ -101,25 +131,91 @@ func (s *service) ListByDay(ctx context.Context, user *currentuser.CurrentUser, 
 // คืนคิวที่บันทึกแล้ว หน้าตาเดียวกับ GET /api/appointments
 func (s *service) Create(ctx context.Context, user *currentuser.CurrentUser, req CreateAppointmentRequest) (AppointmentResponse, error) {
 	var empty AppointmentResponse
-	if user == nil || user.Role != "branch" || user.BranchID == nil || *user.BranchID == "" {
+	branchID, ok := branchOf(user)
+	if !ok {
 		return empty, ErrBranchOnly
 	}
 	in, err := s.validateCreate(req)
 	if err != nil {
 		return empty, err
 	}
-	in.BranchID = *user.BranchID
+	in.BranchID = branchID
 
 	id, err := s.repository.Create(ctx, in)
 	if err != nil {
 		return empty, err
 	}
+	return s.load(ctx, id)
+}
+
+// Update แก้คิวที่ยัง booked เฉพาะช่องที่ส่งมา (เลื่อนเวลา ย้ายห้อง เปลี่ยนลูกค้า/พนักงาน แก้หมายเหตุ)
+// คืนคิวหลังแก้ หน้าตาเดียวกับ GET
+func (s *service) Update(ctx context.Context, user *currentuser.CurrentUser, id string, req UpdateAppointmentRequest) (AppointmentResponse, error) {
+	var empty AppointmentResponse
+	branchID, id, err := authorizeChange(user, id)
+	if err != nil {
+		return empty, err
+	}
+	ch, err := s.validateUpdate(req)
+	if err != nil {
+		return empty, err
+	}
+	if err := s.repository.Update(ctx, id, branchID, ch); err != nil {
+		return empty, err
+	}
+	return s.load(ctx, id)
+}
+
+// UpdateStatus booked → done / cancelled / no-show · เปลี่ยนแล้วย้อนกลับไม่ได้ (ต้องจองใหม่)
+func (s *service) UpdateStatus(ctx context.Context, user *currentuser.CurrentUser, id string, req UpdateStatusRequest) (AppointmentResponse, error) {
+	var empty AppointmentResponse
+	branchID, id, err := authorizeChange(user, id)
+	if err != nil {
+		return empty, err
+	}
+	status := strings.TrimSpace(req.Status)
+	switch status {
+	case "done", "cancelled", "no-show":
+	case "":
+		return empty, invalid("status is required")
+	default:
+		return empty, invalid("status must be one of: done, cancelled, no-show")
+	}
+	if err := s.repository.SetStatus(ctx, id, branchID, status); err != nil {
+		return empty, err
+	}
+	return s.load(ctx, id)
+}
+
+// Delete ลบคิวที่กรอกผิดออกจริง เฉพาะคิวที่ยัง booked · ลูกค้ายกเลิกให้ใช้ UpdateStatus (เก็บประวัติ)
+func (s *service) Delete(ctx context.Context, user *currentuser.CurrentUser, id string) error {
+	branchID, id, err := authorizeChange(user, id)
+	if err != nil {
+		return err
+	}
+	return s.repository.Delete(ctx, id, branchID)
+}
+
+// authorizeChange สิทธิ์ + รูปแบบ id ของเส้นที่แก้คิวเดิม · คืนสาขาของผู้ใช้กับ id ที่พร้อมใช้
+// คิวเป็นของสาขานี้จริงไหม repository เช็คตอนล็อกแถว
+func authorizeChange(user *currentuser.CurrentUser, rawID string) (branchID, id string, err error) {
+	branchID, ok := branchOf(user)
+	if !ok {
+		return "", "", ErrBranchOnlyChange
+	}
+	id, err = parseUUID("id", rawID)
+	return branchID, id, err
+}
+
+// load คิวที่เพิ่งบันทึก หน้าตาเดียวกับ GET
+func (s *service) load(ctx context.Context, id string) (AppointmentResponse, error) {
+	var empty AppointmentResponse
 	a, err := s.repository.FindByID(ctx, id)
 	if err != nil {
 		return empty, err
 	}
 	if a == nil {
-		return empty, fmt.Errorf("appointment %s not found right after create", id)
+		return empty, fmt.Errorf("appointment %s not found right after saving", id)
 	}
 	staff, err := s.repository.StaffOf(ctx, []string{id})
 	if err != nil {
@@ -131,65 +227,131 @@ func (s *service) Create(ctx context.Context, user *currentuser.CurrentUser, req
 // validateCreate ตรวจรูปแบบ body (ยังไม่แตะ DB) แล้วแปลงเป็น NewAppointment (ยังไม่มี BranchID)
 func (s *service) validateCreate(req CreateAppointmentRequest) (NewAppointment, error) {
 	var in NewAppointment
-
-	in.CustomerID = strings.TrimSpace(req.CustomerID)
-	if in.CustomerID == "" {
-		return in, invalid("customer_id is required")
-	}
-	if !uuidPattern.MatchString(in.CustomerID) {
-		return in, invalid("customer_id must be a valid UUID")
-	}
-	in.RoomID = strings.TrimSpace(req.RoomID)
-	if in.RoomID == "" {
-		return in, invalid("room_id is required")
-	}
-	if !uuidPattern.MatchString(in.RoomID) {
-		return in, invalid("room_id must be a valid UUID")
-	}
-
-	start, err := parseTime("start_at", req.StartAt)
-	if err != nil {
+	var err error
+	if in.CustomerID, err = parseUUID("customer_id", req.CustomerID); err != nil {
 		return in, err
 	}
-	end, err := parseTime("end_at", req.EndAt)
-	if err != nil {
+	if in.RoomID, err = parseUUID("room_id", req.RoomID); err != nil {
 		return in, err
 	}
-	if !end.After(start) {
-		return in, invalid("end_at must be after start_at")
-	}
-	if end.Sub(start) > maxDuration {
-		return in, invalid("an appointment can be at most %d hours long", int(maxDuration.Hours()))
+	if in.StartAt, in.EndAt, err = parsePeriod(req.StartAt, req.EndAt); err != nil {
+		return in, err
 	}
 	// คิวที่จบไปแล้วจองไม่ได้ · คิวที่เริ่มไปแล้วแต่ยังไม่จบ (ลูกค้า walk-in) จองได้
-	if !end.After(s.now()) {
-		return in, invalid("end_at must be in the future")
+	if !in.EndAt.After(s.now()) {
+		return in, endInPast()
 	}
-	in.StartAt, in.EndAt = start, end
+	if in.StaffIDs, err = parseStaff(req.StaffIDs); err != nil {
+		return in, err
+	}
+	in.Note, err = parseNote(req.Note)
+	return in, err
+}
 
-	if len(req.StaffIDs) > maxStaff {
-		return in, invalid("staff_ids can have at most %d employees", maxStaff)
+// validateUpdate ตรวจเฉพาะช่องที่ส่งมา ด้วยกติกาเดียวกับตอนจอง
+// เวลาที่ผ่านไปแล้ว repository เช็คเอง เพราะต้องรู้ก่อนว่าเวลาเปลี่ยนจากเดิมจริงไหม
+func (s *service) validateUpdate(req UpdateAppointmentRequest) (Changes, error) {
+	ch := Changes{Now: s.now()}
+	if req.CustomerID == nil && req.RoomID == nil && req.StartAt == nil && req.EndAt == nil &&
+		req.StaffIDs == nil && req.Note == nil {
+		return ch, invalid("at least one of customer_id, room_id, start_at, end_at, staff_ids, note is required")
 	}
-	seen := make(map[string]bool, len(req.StaffIDs))
-	in.StaffIDs = make([]string, 0, len(req.StaffIDs))
-	for i, raw := range req.StaffIDs {
-		id := strings.TrimSpace(raw)
+	if req.CustomerID != nil {
+		id, err := parseUUID("customer_id", *req.CustomerID)
+		if err != nil {
+			return ch, err
+		}
+		ch.CustomerID = &id
+	}
+	if req.RoomID != nil {
+		id, err := parseUUID("room_id", *req.RoomID)
+		if err != nil {
+			return ch, err
+		}
+		ch.RoomID = &id
+	}
+	// ส่งมาข้างเดียวเดาไม่ได้ว่าจะเลื่อนทั้งคิวหรือย่อ/ขยายเวลา
+	if (req.StartAt == nil) != (req.EndAt == nil) {
+		return ch, invalid("start_at and end_at must be sent together")
+	}
+	if req.StartAt != nil {
+		start, end, err := parsePeriod(*req.StartAt, *req.EndAt)
+		if err != nil {
+			return ch, err
+		}
+		ch.StartAt, ch.EndAt = &start, &end
+	}
+	if req.StaffIDs != nil {
+		ids, err := parseStaff(*req.StaffIDs)
+		if err != nil {
+			return ch, err
+		}
+		ch.StaffIDs = &ids
+	}
+	if req.Note != nil {
+		note, err := parseNote(*req.Note)
+		if err != nil {
+			return ch, err
+		}
+		ch.Note = &note
+	}
+	return ch, nil
+}
+
+// parseUUID คืนเป็นตัวพิมพ์เล็กเหมือนที่ Postgres คืนมา จะได้เทียบกับค่าในฐานข้อมูลตรง ๆ ได้
+func parseUUID(field, raw string) (string, error) {
+	id := strings.ToLower(strings.TrimSpace(raw))
+	if id == "" {
+		return "", invalid("%s is required", field)
+	}
+	if !uuidPattern.MatchString(id) {
+		return "", invalid("%s must be a valid UUID", field)
+	}
+	return id, nil
+}
+
+// parsePeriod ช่วงเวลาของคิว: จบหลังเริ่ม และยาวไม่เกิน maxDuration
+func parsePeriod(rawStart, rawEnd string) (start, end time.Time, err error) {
+	if start, err = parseTime("start_at", rawStart); err != nil {
+		return start, end, err
+	}
+	if end, err = parseTime("end_at", rawEnd); err != nil {
+		return start, end, err
+	}
+	if !end.After(start) {
+		return start, end, invalid("end_at must be after start_at")
+	}
+	if end.Sub(start) > maxDuration {
+		return start, end, invalid("an appointment can be at most %d hours long", int(maxDuration.Hours()))
+	}
+	return start, end, nil
+}
+
+// parseStaff รายชื่อพนักงาน: ไม่เกิน maxStaff ไม่ซ้ำ (ไม่สนตัวพิมพ์เล็ก/ใหญ่)
+func parseStaff(raw []string) ([]string, error) {
+	if len(raw) > maxStaff {
+		return nil, invalid("staff_ids can have at most %d employees", maxStaff)
+	}
+	ids := make([]string, 0, len(raw))
+	for i, r := range raw {
+		id := strings.ToLower(strings.TrimSpace(r))
 		if !uuidPattern.MatchString(id) {
-			return in, invalid("staff_ids[%d] must be a valid UUID", i)
+			return nil, invalid("staff_ids[%d] must be a valid UUID", i)
 		}
-		key := strings.ToLower(id)
-		if seen[key] {
-			return in, invalid("staff_ids[%d] is a duplicate", i)
+		if slices.Contains(ids, id) {
+			return nil, invalid("staff_ids[%d] is a duplicate", i)
 		}
-		seen[key] = true
-		in.StaffIDs = append(in.StaffIDs, id)
+		ids = append(ids, id)
 	}
+	return ids, nil
+}
 
-	in.Note = strings.TrimSpace(req.Note)
-	if utf8.RuneCountInString(in.Note) > maxNoteChars {
-		return in, invalid("note must be at most %d characters", maxNoteChars)
+func parseNote(raw string) (string, error) {
+	note := strings.TrimSpace(raw)
+	if utf8.RuneCountInString(note) > maxNoteChars {
+		return "", invalid("note must be at most %d characters", maxNoteChars)
 	}
-	return in, nil
+	return note, nil
 }
 
 // parseTime RFC 3339 ที่ต้องมีโซนเวลา (Z หรือ +07:00) · ไม่มีโซน = 400 เพราะเดาไม่ได้ว่าเวลาไหน

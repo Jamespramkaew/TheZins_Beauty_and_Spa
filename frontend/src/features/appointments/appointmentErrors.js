@@ -13,13 +13,24 @@ const FIELD_RULES = [
   [/^note/, 'note', 'หมายเหตุยาวเกินไป'],
 ]
 
-// POST /appointments error → { field: 'customer' | 'room' | 'time' | 'staff' | 'note' | null, message }
-export function mapBookingError(error) {
+// PATCH / DELETE error of an existing appointment → same shape as mapBookingError, plus
+// stale = the appointment on screen is out of date (closed or deleted by someone else): reload the day
+export function mapChangeError(error) {
   const { status, detail } = readApiError(error)
-  if (status === 403) return { field: null, message: 'จองคิวได้เฉพาะบัญชีสาขา' }
+  if (status === 404) return { field: null, message: 'ไม่พบคิวนี้แล้ว — อาจถูกลบไปก่อนหน้า', stale: true }
+  if (/^only booked appointments/.test(detail)) {
+    return { field: null, message: 'คิวนี้ถูกบันทึกว่ามาแล้ว ไม่มา หรือยกเลิกไปแล้ว — แก้ไม่ได้อีก', stale: true }
+  }
+  return mapBookingError(error, 'บันทึกไม่สำเร็จ กรุณาลองใหม่อีกครั้ง')
+}
+
+// POST /appointments error → { field: 'customer' | 'room' | 'time' | 'staff' | 'note' | null, message }
+export function mapBookingError(error, fallback = 'จองคิวไม่สำเร็จ กรุณาลองใหม่อีกครั้ง') {
+  const { status, detail } = readApiError(error)
+  if (status === 403) return { field: null, message: 'จองและแก้คิวได้เฉพาะบัญชีสาขา' }
   if (!status) return { field: null, message: 'เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ — ตรวจอินเทอร์เน็ตแล้วลองใหม่' }
   for (const [pattern, field, message] of FIELD_RULES) {
     if (pattern.test(detail)) return { field, message }
   }
-  return { field: null, message: 'จองคิวไม่สำเร็จ กรุณาลองใหม่อีกครั้ง' }
+  return { field: null, message: fallback }
 }

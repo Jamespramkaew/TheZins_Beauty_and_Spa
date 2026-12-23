@@ -12,4 +12,9 @@ export const appointmentApi = {
   // Branch accounts only (admin → 403) · body { customer_id, room_id, start_at, end_at (RFC 3339 with +07:00),
   // staff_ids?, note? } → the new Appointment · overlapping booked/done slot in the room → 409
   create: (body) => axiosClient.post('/appointments', body),
+  // The three below: branch accounts only, on their own appointments that are still `booked` (else 409)
+  // body = only the fields that change; start_at and end_at go together; staff_ids replaces the whole list
+  update: (id, body) => axiosClient.patch(`/appointments/${id}`, body),
+  setStatus: (id, status) => axiosClient.patch(`/appointments/${id}/status`, { status }), // done | cancelled | no-show
+  remove: (id) => axiosClient.delete(`/appointments/${id}`), // for mistakes; a customer cancelling = setStatus
 }

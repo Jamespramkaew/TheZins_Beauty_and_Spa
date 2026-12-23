@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { FiAlertCircle, FiAlertTriangle, FiCheckCircle } from 'react-icons/fi'
 import { appointmentApi } from '../../../api/appointmentApi'
 import Modal from '../../../components/Modal'
@@ -6,7 +6,7 @@ import { useToast } from '../../../hooks/useToast'
 import CustomerPicker from '../../orders/components/CustomerPicker'
 import { inputClass, outlineButtonClass, primaryButtonClass } from '../../stocks/components/styles'
 import { Field, ModalHeader } from '../../stocks/components/ui'
-import { mapBookingError } from '../appointmentErrors'
+import { mapBookingError, mapChangeError } from '../appointmentErrors'
 import {
   charCount,
   clashes,
@@ -16,42 +16,76 @@ import {
   formatDuration,
   formatRange,
   hhmm,
+  hhmmOfDay,
   isValidDate,
   MAX_NOTE_CHARS,
+  minutesIntoDay,
   nowMinutes,
-  START_OPTIONS,
+  startOptions,
+  thaiDateOf,
   thaiToday,
   toApiTime,
 } from '../appointmentUtils'
 
-// Book one appointment (branch accounts only).
+// Form values of an existing appointment
+function valuesOf(appointment) {
+  const date = thaiDateOf(appointment.start_at)
+  const start = minutesIntoDay(appointment.start_at, date)
+  return { date, start, length: minutesIntoDay(appointment.end_at, date) - start, roomId: appointment.room.id }
+}
+const sameIds = (a, b) => a.length === b.length && a.every((id) => b.includes(id))
+
+// Book an appointment, or edit one that is still booked (branch accounts only).
 //   preset     { date, roomId, start } — from the button (date of the page) or a click on an empty slot
+//   editing    the appointment to edit (instead of preset) — only the fields that changed are sent
 //   rooms      open rooms of the branch
 //   employees  + employeeStatus from useEmployees()
 //   day        { date, appointments } already on screen — warns about a clash before asking the server
-function BookingFormModal({ preset, rooms, employees, employeeStatus, day, branchName, onClose, onBooked }) {
+//   onClose    (stale) — stale = someone else already closed or deleted the appointment: reload the page
+//   onSaved    (appointment) — booked or edited
+function BookingFormModal({ preset, editing, rooms: openRooms, employees, employeeStatus, day, branchName, onClose, onSaved }) {
   const toast = useToast()
   const formId = useId()
   const titleId = `${formId}-title`
-  const [customer, setCustomer] = useState(null)
-  const [date, setDate] = useState(preset.date)
-  const [roomId, setRoomId] = useState(preset.roomId ?? rooms[0]?.id ?? '')
-  const [start, setStart] = useState(preset.start)
-  const [duration, setDuration] = useState(60)
-  const [staffIds, setStaffIds] = useState([])
-  const [note, setNote] = useState('')
+  const closeRef = useRef(null)
+  const [original] = useState(() => (editing ? valuesOf(editing) : null))
+  const initial = original ?? preset
+  const [customer, setCustomer] = useState(editing?.customer ?? null)
+  const [date, setDate] = useState(initial.date)
+  const [roomId, setRoomId] = useState(initial.roomId ?? openRooms[0]?.id ?? '')
+  const [start, setStart] = useState(initial.start)
+  const [duration, setDuration] = useState(original?.length ?? 60)
+  const [staffIds, setStaffIds] = useState(() => editing?.staff.map((person) => person.id) ?? [])
+  const [note, setNote] = useState(editing?.note ?? '')
   const [errors, setErrors] = useState({})
   const [serverError, setServerError] = useState(null)
+  const [stale, setStale] = useState(false)
   const [submitting, setSubmitting] = useState(false)
 
-  const durations = durationOptions(start)
+  // A room closed since, or staff who left since, can stay on the appointment being edited
+  const rooms = editing && !openRooms.some((item) => item.id === editing.room.id) ? [...openRooms, editing.room] : openRooms
+  const people = editing
+    ? [...employees, ...editing.staff.filter((person) => !employees.some((item) => item.id === person.id))]
+    : employees
+
+  const durations = durationOptions(start, original)
   const length = durations.includes(duration) ? duration : durations[durations.length - 1]
   const end = start + length
   const today = thaiToday()
   // Only the day on screen is known here; other days are checked by the server (409)
   const known = date === day.date
-  const blocking = known ? clashes(day.appointments, date, roomId, start, end) : []
+  const others = editing ? day.appointments.filter((item) => item.id !== editing.id) : day.appointments
+  const blocking = known ? clashes(others, date, roomId, start, end) : []
   const room = rooms.find((item) => item.id === roomId)
+  const timeChanged = !original || date !== original.date || start !== original.start || length !== original.length
+  const changed =
+    !editing ||
+    timeChanged ||
+    customer?.id !== editing.customer.id ||
+    roomId !== editing.room.id ||
+    note.trim() !== editing.note ||
+    !sameIds(staffIds, editing.staff.map((person) => person.id))
+  const close = () => onClose(stale)
 
   const clearError = (field) => setErrors((current) => (current[field] ? { ...current, [field]: undefined } : current))
   const toggleStaff = (id) => {
@@ -63,16 +97,28 @@ function BookingFormModal({ preset, rooms, employees, employeeStatus, day, branc
     const next = {}
     if (!customer) next.customer = 'กรุณาเลือกลูกค้า'
     if (!roomId) next.room = 'กรุณาเลือกห้อง'
-    if (!isValidDate(date) || date < today) next.time = 'เลือกวันที่ตั้งแต่วันนี้เป็นต้นไป'
+    // An old appointment nobody closed can keep its time while other fields are edited, like the server allows
+    if (!timeChanged) {
+      if (blocking.length) next.time = 'ห้องนี้มีคิวในช่วงเวลานี้แล้ว — เลือกเวลาอื่นหรือห้องอื่น'
+    } else if (!isValidDate(date) || date < today) next.time = 'เลือกวันที่ตั้งแต่วันนี้เป็นต้นไป'
     else if (date === today && end <= nowMinutes(date)) next.time = 'เวลานี้ผ่านไปแล้ว — เลือกเวลาใหม่'
     else if (blocking.length) next.time = 'ห้องนี้มีคิวในช่วงเวลานี้แล้ว — เลือกเวลาอื่นหรือห้องอื่น'
     if (charCount(note.trim()) > MAX_NOTE_CHARS) next.note = `หมายเหตุยาวได้ไม่เกิน ${MAX_NOTE_CHARS} ตัวอักษร`
     return next
   }
 
+  // Only what changed, so an edit never overwrites a field someone else just updated
+  const changes = () => ({
+    ...(customer.id !== editing.customer.id && { customer_id: customer.id }),
+    ...(roomId !== editing.room.id && { room_id: roomId }),
+    ...(timeChanged && { start_at: toApiTime(date, start), end_at: toApiTime(date, end) }),
+    ...(!sameIds(staffIds, editing.staff.map((person) => person.id)) && { staff_ids: staffIds }),
+    ...(note.trim() !== editing.note && { note: note.trim() }),
+  })
+
   const onSubmit = async (event) => {
     event.preventDefault()
-    if (submitting) return
+    if (submitting || !changed || stale) return
     setServerError(null)
     const found = validate()
     setErrors(found)
@@ -80,20 +126,29 @@ function BookingFormModal({ preset, rooms, employees, employeeStatus, day, branc
 
     setSubmitting(true)
     try {
-      const response = await appointmentApi.create({
-        customer_id: customer.id,
-        room_id: roomId,
-        start_at: toApiTime(date, start),
-        end_at: toApiTime(date, end),
-        staff_ids: staffIds,
-        note: note.trim(),
-      })
-      const booked = response.data
-      toast.success('จองคิวแล้ว', `${customerShortName(booked.customer)} · ${booked.room.room_name} ${formatRange(booked)}`)
-      onBooked(booked)
+      const response = editing
+        ? await appointmentApi.update(editing.id, changes())
+        : await appointmentApi.create({
+            customer_id: customer.id,
+            room_id: roomId,
+            start_at: toApiTime(date, start),
+            end_at: toApiTime(date, end),
+            staff_ids: staffIds,
+            note: note.trim(),
+          })
+      const saved = response.data
+      toast.success(
+        editing ? 'แก้ไขคิวแล้ว' : 'จองคิวแล้ว',
+        `${customerShortName(saved.customer)} · ${saved.room.room_name} ${formatRange(saved)}`,
+      )
+      onSaved(saved)
     } catch (error) {
       // Nothing was saved — keep everything the user picked
-      const { field, message } = mapBookingError(error)
+      const { field, message, stale: outdated } = editing ? mapChangeError(error) : mapBookingError(error)
+      if (outdated) {
+        setStale(true)
+        closeRef.current?.focus() // the save button is about to be disabled
+      }
       if (field) setErrors((current) => ({ ...current, [field]: message }))
       else setServerError(message)
       setSubmitting(false)
@@ -101,9 +156,9 @@ function BookingFormModal({ preset, rooms, employees, employeeStatus, day, branc
   }
 
   return (
-    <Modal onClose={onClose} labelledBy={titleId} fullScreenOnMobile className="sm:max-w-[600px]">
+    <Modal onClose={close} labelledBy={titleId} fullScreenOnMobile className="sm:max-w-[600px]">
       <form onSubmit={onSubmit} noValidate className="flex min-h-0 flex-1 flex-col">
-        <ModalHeader titleId={titleId} title="จองคิว" subtitle={branchName} onClose={onClose} />
+        <ModalHeader titleId={titleId} title={editing ? 'แก้ไข / เลื่อนคิว' : 'จองคิว'} subtitle={branchName} onClose={close} />
 
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-5 sm:px-6">
           {serverError && (
@@ -180,6 +235,7 @@ function BookingFormModal({ preset, rooms, employees, employeeStatus, day, branc
                 {rooms.map((item) => (
                   <option key={item.id} value={item.id}>
                     {item.room_name}
+                    {item.is_active === false && ' (ปิดใช้แล้ว)'}
                   </option>
                 ))}
               </select>
@@ -198,7 +254,7 @@ function BookingFormModal({ preset, rooms, employees, employeeStatus, day, branc
                   }}
                   className={inputClass(errors.time)}
                 >
-                  {START_OPTIONS.map((minutes) => (
+                  {startOptions(original).map((minutes) => (
                     <option key={minutes} value={minutes}>
                       {hhmm(minutes)}
                     </option>
@@ -227,7 +283,8 @@ function BookingFormModal({ preset, rooms, employees, employeeStatus, day, branc
               error={errors.time}
               known={known}
               blocking={blocking}
-              range={`${hhmm(start)}–${hhmm(end)}`}
+              range={`${hhmm(start)}–${hhmmOfDay(end)}`}
+              submitLabel={editing ? 'บันทึก' : 'จอง'}
               roomName={room?.room_name}
             />
           </div>
@@ -236,7 +293,13 @@ function BookingFormModal({ preset, rooms, employees, employeeStatus, day, branc
             <p className="mb-1.5 text-sm font-medium text-ink">
               พนักงาน <span className="font-normal text-subtle">(ไม่บังคับ · เลือกได้หลายคน)</span>
             </p>
-            <StaffPicker employees={employees} status={employeeStatus} selected={staffIds} onToggle={toggleStaff} />
+            <StaffPicker
+              employees={people}
+              status={employeeStatus}
+              errorHint={editing ? 'พนักงานในคิวจะคงเดิม' : 'จองโดยไม่ระบุพนักงานได้'}
+              selected={staffIds}
+              onToggle={toggleStaff}
+            />
             {errors.staff && <p className="mt-1.5 text-xs text-danger">{errors.staff}</p>}
           </div>
 
@@ -261,18 +324,19 @@ function BookingFormModal({ preset, rooms, employees, employeeStatus, day, branc
         </div>
 
         <div className="flex justify-end gap-3 border-t border-line px-5 py-4 sm:px-6">
-          <button type="button" onClick={onClose} className={outlineButtonClass}>
-            ยกเลิก
+          {/* Not "ยกเลิก" while editing: next to an appointment that reads as cancelling it */}
+          <button ref={closeRef} type="button" onClick={close} className={outlineButtonClass}>
+            {stale ? 'ปิดหน้าต่าง' : editing ? 'ไม่แก้ไข' : 'ยกเลิก'}
           </button>
           {/* Not `disabled` while sending: a disabled button drops focus to <body> and Esc stops closing the form.
               onSubmit ignores repeat clicks instead. */}
           <button
             type="submit"
-            disabled={rooms.length === 0}
+            disabled={rooms.length === 0 || !changed || stale}
             aria-disabled={submitting}
             className={`${primaryButtonClass} ${submitting ? 'cursor-wait opacity-70' : ''}`}
           >
-            {submitting ? 'กำลังจอง…' : 'จองคิว'}
+            {editing ? (submitting ? 'กำลังบันทึก…' : 'บันทึก') : submitting ? 'กำลังจอง…' : 'จองคิว'}
           </button>
         </div>
       </form>
@@ -281,7 +345,7 @@ function BookingFormModal({ preset, rooms, employees, employeeStatus, day, branc
 }
 
 // One line under the time fields: server/validation error › clash on screen › free › nothing (other days)
-function Availability({ error, known, blocking, range, roomName }) {
+function Availability({ error, known, blocking, range, roomName, submitLabel }) {
   if (error) {
     return (
       <p role="alert" className="mt-2 flex items-start gap-2 text-sm text-danger">
@@ -293,7 +357,7 @@ function Availability({ error, known, blocking, range, roomName }) {
       </p>
     )
   }
-  if (!known) return <p className="mt-2 text-xs text-muted">{range} · ระบบจะเช็กว่าห้องว่างตอนกดจอง</p>
+  if (!known) return <p className="mt-2 text-xs text-muted">{range} · ระบบจะเช็กว่าห้องว่างตอนกด{submitLabel}</p>
   if (blocking.length) {
     return (
       <p className="mt-2 flex items-start gap-2 rounded-control bg-warn-bg px-3 py-2 text-sm text-warn">
@@ -321,9 +385,9 @@ function ClashList({ blocking }) {
   )
 }
 
-function StaffPicker({ employees, status, selected, onToggle }) {
+function StaffPicker({ employees, status, errorHint, selected, onToggle }) {
   if (status === 'loading') return <p className="text-sm text-muted">กำลังโหลดรายชื่อพนักงาน…</p>
-  if (status === 'error') return <p className="text-sm text-danger">โหลดรายชื่อพนักงานไม่สำเร็จ — จองโดยไม่ระบุพนักงานได้</p>
+  if (status === 'error') return <p className="text-sm text-danger">โหลดรายชื่อพนักงานไม่สำเร็จ — {errorHint}</p>
   if (employees.length === 0) return <p className="text-sm text-muted">ไม่มีพนักงานในสาขานี้</p>
   return (
     <div role="group" aria-label="เลือกพนักงาน" className="flex flex-wrap gap-2">
@@ -341,6 +405,7 @@ function StaffPicker({ employees, status, selected, onToggle }) {
           >
             {on && <FiCheckCircle className="size-3.5" />}
             {employee.name}
+            {employee.is_active === false && ' (ลาออกแล้ว)'}
           </button>
         )
       })}

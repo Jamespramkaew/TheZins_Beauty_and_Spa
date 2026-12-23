@@ -142,23 +142,36 @@ export function countByStatus(appointments) {
 export const OPEN_MINUTES = OPEN_HOUR * 60
 export const CLOSE_MINUTES = CLOSE_HOUR * 60
 export const SLOT_MINUTES = 15
+const DAY_MINUTES = 24 * 60
 export const MAX_NOTE_CHARS = 500 // backend limit, counted in characters
 export const charCount = (text) => Array.from(text).length
 
 // "10:30" ↔ 630
 export const hhmm = (minutes) => `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`
-// Thai wall time of `date` → RFC 3339 for the API
-export const toApiTime = (date, minutes) => `${date}T${hhmm(minutes)}:00+07:00`
+// Clock time of an end that may run past midnight: 1470 → "00:30"
+export const hhmmOfDay = (minutes) => hhmm(minutes % DAY_MINUTES)
+// Thai wall time of `date` → RFC 3339 for the API · minutes past midnight land on the next day
+export const toApiTime = (date, minutes) =>
+  `${shiftDate(date, Math.floor(minutes / DAY_MINUTES))}T${hhmmOfDay(minutes)}:00+07:00`
 
 // Start times 10:00, 10:15 … 19:45 (the last slot that still fits 15 minutes before closing)
-export const START_OPTIONS = Array.from(
+const START_OPTIONS = Array.from(
   { length: (CLOSE_MINUTES - OPEN_MINUTES) / SLOT_MINUTES },
   (_, index) => OPEN_MINUTES + index * SLOT_MINUTES,
 )
+// While editing, `original` { start, length } stays selectable even if it is off the slots or outside opening hours
+export const startOptions = (original) =>
+  !original || START_OPTIONS.includes(original.start)
+    ? START_OPTIONS
+    : [...START_OPTIONS, original.start].sort((a, b) => a - b)
 const DURATIONS = [30, 45, 60, 75, 90, 120, 150, 180, 240]
 // Only lengths that end by closing time (20:00) · always at least the slot that's left
-export const durationOptions = (start) => {
+export const durationOptions = (start, original) => {
   const fits = DURATIONS.filter((minutes) => start + minutes <= CLOSE_MINUTES)
+  if (original && !fits.includes(original.length) && (start === original.start || start + original.length <= CLOSE_MINUTES)) {
+    fits.push(original.length)
+    fits.sort((a, b) => a - b)
+  }
   return fits.length ? fits : [CLOSE_MINUTES - start]
 }
 export const formatDuration = (minutes) =>

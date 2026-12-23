@@ -12,6 +12,7 @@ import { formatNumber } from '../../utils/format'
 import { filterSelectClass, primaryButtonClass } from '../stocks/components/styles'
 import { EmptyState, InfoBox, LoadError } from '../stocks/components/ui'
 import AgendaList from './components/AgendaList'
+import AppointmentActionDialog from './components/AppointmentActionDialog'
 import AppointmentDrawer from './components/AppointmentDrawer'
 import BookingFormModal from './components/BookingFormModal'
 import DayNavigator from './components/DayNavigator'
@@ -30,7 +31,8 @@ import {
 } from './appointmentUtils'
 
 // Daily schedule of one branch: rooms × time. Branch accounts see their own branch and book from here
-// (button or a click on an empty slot); admin picks a branch and only looks — the API lets branch accounts book.
+// (button or a click on an empty slot) and manage them from the drawer; admin picks a branch and only looks —
+// the API lets branch accounts book and change.
 // ?date= and ?branch= live in the URL so a refresh keeps the view.
 function AppointmentsPage() {
   const { user } = useAuth()
@@ -39,7 +41,9 @@ function AppointmentsPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const [showCancelled, setShowCancelled] = useState(false)
   const [openId, setOpenId] = useState(null)
-  const [booking, setBooking] = useState(null) // { date, roomId?, start } while the form is open
+  const [booking, setBooking] = useState(null) // { date, roomId?, start } while the form is open for a new one
+  const [editing, setEditing] = useState(null) // appointment being edited in the form
+  const [acting, setActing] = useState(null) // { action, appointment } while the confirm dialog is open
 
   const dateParam = searchParams.get('date')
   const date = isValidDate(dateParam) ? dateParam : thaiToday()
@@ -98,12 +102,23 @@ function AppointmentsPage() {
     const bookingDate = preset.date ?? (date >= today ? date : today)
     setBooking({ date: bookingDate, start: defaultStart(bookingDate), ...preset })
   }
-  const onBooked = (appointment) => {
+  const closeForm = (stale) => {
     setBooking(null)
-    const bookedDate = thaiDateOf(appointment.start_at)
-    if (bookedDate === date) day.reload()
-    else setParam('date', bookedDate === today ? '' : bookedDate)
+    setEditing(null)
+    if (stale) day.reload()
+  }
+  // Booked or edited: follow it to its day and show it in the drawer
+  const onSaved = (appointment) => {
+    closeForm()
+    const savedDate = thaiDateOf(appointment.start_at)
+    if (savedDate === date) day.reload()
+    else setParam('date', savedDate === today ? '' : savedDate)
     setOpenId(appointment.id)
+  }
+  const onActionDone = (action) => {
+    setActing(null)
+    if (action === 'delete') setOpenId(null)
+    day.reload()
   }
 
   return (
@@ -207,18 +222,43 @@ function AppointmentsPage() {
         )}
       </div>
 
-      {opened && <AppointmentDrawer appointment={opened} date={date} onClose={() => setOpenId(null)} />}
+      {/* Before the drawer it opens on top of: when both close at once, Modal must undo its scroll lock first */}
+      {acting && (
+        <AppointmentActionDialog
+          action={acting.action}
+          appointment={acting.appointment}
+          onClose={(stale) => {
+            setActing(null)
+            if (stale) day.reload()
+          }}
+          onDone={onActionDone}
+        />
+      )}
 
-      {booking && (
+      {/* The edit form takes the drawer's place; the drawer comes back when the form closes */}
+      {opened && !editing && (
+        <AppointmentDrawer
+          key={opened.status} // its buttons vanish once closed: remount so focus stays inside and Esc still works
+          appointment={opened}
+          date={date}
+          canManage={isBranch}
+          onClose={() => setOpenId(null)}
+          onEdit={() => setEditing(opened)}
+          onAction={(action) => setActing({ action, appointment: opened })}
+        />
+      )}
+
+      {(booking || editing) && (
         <BookingFormModal
           preset={booking}
+          editing={editing}
           rooms={openRooms}
           employees={employees}
           employeeStatus={employeeStatus}
           day={{ date, appointments: all }}
           branchName={branch ? `${branch.code} · ${branch.name}` : ''}
-          onClose={() => setBooking(null)}
-          onBooked={onBooked}
+          onClose={closeForm}
+          onSaved={onSaved}
         />
       )}
     </div>

@@ -20,6 +20,25 @@ type mockService struct {
 	gotUser   *currentuser.CurrentUser
 	gotQuery  ListAppointmentsQuery
 	gotCreate *CreateAppointmentRequest
+	gotID     string
+	gotUpdate *UpdateAppointmentRequest
+	gotStatus *UpdateStatusRequest
+	deleteErr error
+}
+
+func (m *mockService) Update(_ context.Context, user *currentuser.CurrentUser, id string, req UpdateAppointmentRequest) (AppointmentResponse, error) {
+	m.gotUser, m.gotID, m.gotUpdate = user, id, &req
+	return AppointmentResponse{ID: id, Status: "booked", Staff: []StaffInfo{}}, nil
+}
+
+func (m *mockService) UpdateStatus(_ context.Context, user *currentuser.CurrentUser, id string, req UpdateStatusRequest) (AppointmentResponse, error) {
+	m.gotUser, m.gotID, m.gotStatus = user, id, &req
+	return AppointmentResponse{ID: id, Status: req.Status, Staff: []StaffInfo{}}, nil
+}
+
+func (m *mockService) Delete(_ context.Context, user *currentuser.CurrentUser, id string) error {
+	m.gotUser, m.gotID = user, id
+	return m.deleteErr
 }
 
 func (m *mockService) Create(_ context.Context, user *currentuser.CurrentUser, req CreateAppointmentRequest) (AppointmentResponse, error) {
@@ -119,5 +138,79 @@ func TestCreateAppointment_BadBody400(t *testing.T) {
 			assert.Equal(t, 400, res.StatusCode)
 			assert.Nil(t, svc.gotCreate)
 		})
+	}
+}
+
+func send(t *testing.T, app *fiber.App, method, path, body string) (int, string) {
+	t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	res, err := app.Test(req)
+	require.NoError(t, err)
+	raw, _ := io.ReadAll(res.Body)
+	return res.StatusCode, string(raw)
+}
+
+// ไม่ส่ง / null = nil (ไม่แก้) · [] = ลิสต์ว่าง (เอาพนักงานออกหมด)
+func TestUpdateAppointment_BodyPassed(t *testing.T) {
+	svc := &mockService{}
+	app := newApp(svc, fakeAuth(branchUser))
+
+	status, body := send(t, app, "PATCH", "/api/appointments/a1", `{"room_id":"r2","customer_id":null,"staff_ids":[],"note":""}`)
+	assert.Equal(t, 200, status, body)
+	assert.Equal(t, "a1", svc.gotID)
+	assert.Equal(t, branchUser, svc.gotUser)
+	assert.Equal(t, UpdateAppointmentRequest{RoomID: ptr("r2"), StaffIDs: &[]string{}, Note: ptr("")}, *svc.gotUpdate)
+	assert.Nil(t, svc.gotStatus)
+}
+
+// /:id/status ต้องไปเส้นเปลี่ยนสถานะ ไม่ใช่เส้นแก้คิว
+func TestUpdateAppointmentStatus_BodyPassed(t *testing.T) {
+	svc := &mockService{}
+	status, body := send(t, newApp(svc, fakeAuth(branchUser)), "PATCH", "/api/appointments/a1/status", `{"status":"no-show"}`)
+	assert.Equal(t, 200, status, body)
+	assert.Equal(t, "a1", svc.gotID)
+	assert.Equal(t, UpdateStatusRequest{Status: "no-show"}, *svc.gotStatus)
+	assert.Nil(t, svc.gotUpdate)
+	assert.Contains(t, body, `"status":"no-show"`)
+}
+
+func TestDeleteAppointment(t *testing.T) {
+	svc := &mockService{}
+	app := newApp(svc, fakeAuth(branchUser))
+	status, body := send(t, app, "DELETE", "/api/appointments/a1", "")
+	assert.Equal(t, 200, status, body)
+	assert.Equal(t, "a1", svc.gotID)
+
+	svc.deleteErr = notBooked("done")
+	status, body = send(t, app, "DELETE", "/api/appointments/a1", "")
+	assert.Equal(t, 409, status)
+	assert.Contains(t, body, "current status: done")
+
+	svc.deleteErr = notFound("a1")
+	status, _ = send(t, app, "DELETE", "/api/appointments/a1", "")
+	assert.Equal(t, 404, status)
+}
+
+// body ว่าง / ชนิดผิด → 400 · ไม่มีผู้ใช้ → 401 · ทั้งสองแบบต้องไม่ถึง service
+func TestChangeAppointment_BadBodyAndNoUser(t *testing.T) {
+	for _, tc := range []struct{ method, path, body string }{
+		{"PATCH", "/api/appointments/a1", ""},
+		{"PATCH", "/api/appointments/a1", `{"staff_ids":"e1"}`},
+		{"PATCH", "/api/appointments/a1/status", ""},
+		{"PATCH", "/api/appointments/a1/status", `{"status":1}`},
+	} {
+		svc := &mockService{}
+		status, _ := send(t, newApp(svc, fakeAuth(branchUser)), tc.method, tc.path, tc.body)
+		assert.Equal(t, 400, status, tc.path+" "+tc.body)
+		assert.Equal(t, "", svc.gotID)
+	}
+	for _, tc := range []struct{ method, path string }{
+		{"PATCH", "/api/appointments/a1"}, {"PATCH", "/api/appointments/a1/status"}, {"DELETE", "/api/appointments/a1"},
+	} {
+		svc := &mockService{}
+		status, _ := send(t, newApp(svc, func(c fiber.Ctx) error { return c.Next() }), tc.method, tc.path, `{"status":"done"}`)
+		assert.Equal(t, 401, status, tc.path)
+		assert.Equal(t, "", svc.gotID)
 	}
 }

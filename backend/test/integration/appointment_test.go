@@ -401,3 +401,319 @@ func TestAppointmentCreate_BlocksClosingRoom(t *testing.T) {
 	_, err = roomService(tx).UpdateRoom(ctx, f.room.ID, room.UpdateRoomRequest{IsActive: &closed})
 	requireRoomError(t, err, _package.CodeConflict, "room has 1 upcoming appointments")
 }
+
+// ---------- PATCH / DELETE /api/appointments/:id ----------
+
+func ptrTo[T any](v T) *T { return &v }
+
+// at เวลา h นาฬิกาของพรุ่งนี้ (เวลาไทย) สำหรับ body ของ PATCH
+func (f bookingFixture) at(h float64) *string {
+	return ptrTo(f.base.Add(time.Duration(h * float64(time.Hour))).Format(time.RFC3339))
+}
+
+// book จองผ่าน API แล้วคืนคิวที่ได้
+func (f bookingFixture) book(t *testing.T, tx *gorm.DB, roomID string, from, to float64, staff ...string) appointment.AppointmentResponse {
+	t.Helper()
+	a, err := appointmentService(tx).Create(ctx, f.user, f.req(roomID, from, to, staff...))
+	require.NoError(t, err)
+	return a
+}
+
+func appointmentRow(t *testing.T, tx *gorm.DB, id string) models.Appointment {
+	t.Helper()
+	var row models.Appointment
+	require.NoError(t, tx.First(&row, "id = ?", id).Error)
+	return row
+}
+
+// แก้ทุกช่องพร้อมกัน แล้วแก้ทีละช่อง: ช่องที่ไม่ส่งต้องคงเดิม
+func TestAppointmentUpdate_ChangesFields(t *testing.T) {
+	tx := newTx(t)
+	f := newBookingFixture(t, tx)
+	svc := appointmentService(tx)
+	a := f.book(t, tx, f.room.ID, 10, 11, f.staff1.ID)
+	newCustomer := mkCustomer(t, tx)
+
+	got, err := svc.Update(ctx, f.user, a.ID, appointment.UpdateAppointmentRequest{
+		CustomerID: &newCustomer.ID, RoomID: &f.room2.ID, StartAt: f.at(13), EndAt: f.at(14.5),
+		StaffIDs: &[]string{f.staff2.ID}, Note: ptrTo(" เลื่อนแล้ว "),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, a.ID, got.ID)
+	assert.Equal(t, "booked", got.Status)
+	assert.Equal(t, newCustomer.ID, got.Customer.ID)
+	assert.Equal(t, f.room2.ID, got.Room.ID)
+	assert.Equal(t, *f.at(13), got.StartAt.Format(time.RFC3339))
+	assert.Equal(t, *f.at(14.5), got.EndAt.Format(time.RFC3339))
+	assert.Equal(t, "เลื่อนแล้ว", got.Note)
+	require.Len(t, got.Staff, 1)
+	assert.Equal(t, f.staff2.ID, got.Staff[0].ID)
+
+	// แก้แค่หมายเหตุ: อย่างอื่นคงเดิม
+	got, err = svc.Update(ctx, f.user, a.ID, appointment.UpdateAppointmentRequest{Note: ptrTo("")})
+	require.NoError(t, err)
+	assert.Equal(t, "", got.Note)
+	assert.Equal(t, f.room2.ID, got.Room.ID)
+	assert.Equal(t, newCustomer.ID, got.Customer.ID)
+	assert.Equal(t, *f.at(13), got.StartAt.Format(time.RFC3339))
+	assert.Len(t, got.Staff, 1)
+
+	// [] = เอาพนักงานออกหมด
+	got, err = svc.Update(ctx, f.user, a.ID, appointment.UpdateAppointmentRequest{StaffIDs: &[]string{}})
+	require.NoError(t, err)
+	assert.Empty(t, got.Staff)
+}
+
+// เลื่อนไปทับคิวอื่น = 409 และคิวเดิมไม่เปลี่ยนเลย · ขยับทับเวลาเดิมของตัวเอง / ต่อกันพอดี = ได้
+func TestAppointmentUpdate_Overlap(t *testing.T) {
+	tx := newTx(t)
+	f := newBookingFixture(t, tx)
+	svc := appointmentService(tx)
+	a := f.book(t, tx, f.room.ID, 10, 11, f.staff1.ID)
+	f.book(t, tx, f.room.ID, 13, 14)
+	f.book(t, tx, f.room2.ID, 10, 11)
+
+	for name, req := range map[string]appointment.UpdateAppointmentRequest{
+		"เลื่อนเวลาไปทับ": {StartAt: f.at(13.5), EndAt: f.at(14.5)},
+		"ยืดเวลาไปทับ":    {StartAt: f.at(10), EndAt: f.at(13.25)},
+		"ย้ายห้องไปทับ":   {RoomID: &f.room2.ID, StaffIDs: &[]string{f.staff2.ID}, Note: ptrTo("ต้องไม่ถูกบันทึก")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := svc.Update(ctx, f.user, a.ID, req)
+			requireRoomError(t, err, _package.CodeConflict, "room is already booked for this time")
+			row := appointmentRow(t, tx, a.ID)
+			assert.Equal(t, f.room.ID, row.RoomID)
+			assert.True(t, row.StartAt.Equal(f.base.Add(10*time.Hour)))
+			assert.True(t, row.EndAt.Equal(f.base.Add(11*time.Hour)))
+			assert.Equal(t, "", row.Note)
+			var staff []string
+			require.NoError(t, tx.Model(&models.AppointmentStaff{}).Where("appointment_id = ?", a.ID).Pluck("employee_id", &staff).Error)
+			assert.Equal(t, []string{f.staff1.ID}, staff, "พนักงานต้องกลับเป็นชุดเดิม")
+		})
+	}
+
+	_, err := svc.Update(ctx, f.user, a.ID, appointment.UpdateAppointmentRequest{StartAt: f.at(10.5), EndAt: f.at(11.5)})
+	require.NoError(t, err, "ทับเวลาเดิมของตัวเองต้องได้")
+	_, err = svc.Update(ctx, f.user, a.ID, appointment.UpdateAppointmentRequest{StartAt: f.at(12), EndAt: f.at(13)})
+	require.NoError(t, err, "ต่อกันพอดีต้องได้")
+	f.book(t, tx, f.room.ID, 10, 11) // ช่องเดิมว่างแล้ว
+}
+
+func TestAppointmentUpdate_Rejections(t *testing.T) {
+	tx := newTx(t)
+	f := newBookingFixture(t, tx)
+	svc := appointmentService(tx)
+	a := f.book(t, tx, f.room.ID, 10, 11)
+
+	other := mkBranch(t, tx)
+	otherRoom := mkRoom(t, tx, other.ID, "ห้อง 1")
+	otherStaff := mkEmployee(t, tx, other.ID, "TP")
+	closedRoom := mkRoom(t, tx, f.branch.ID, "ห้องปิด")
+	require.NoError(t, tx.Model(&closedRoom).Update("is_active", false).Error)
+	missing := "00000000-0000-4000-8000-000000000000"
+
+	for _, tc := range []struct {
+		name   string
+		req    appointment.UpdateAppointmentRequest
+		detail string
+	}{
+		{"ห้องสาขาอื่น", appointment.UpdateAppointmentRequest{RoomID: &otherRoom.ID}, "room not found in your branch"},
+		{"ห้องไม่มีจริง", appointment.UpdateAppointmentRequest{RoomID: &missing}, "room not found in your branch"},
+		{"ห้องปิดใช้แล้ว", appointment.UpdateAppointmentRequest{RoomID: &closedRoom.ID}, "room is not active"},
+		{"ลูกค้าไม่มีจริง", appointment.UpdateAppointmentRequest{CustomerID: &missing}, "customer not found"},
+		{"พนักงานสาขาอื่น", appointment.UpdateAppointmentRequest{StaffIDs: &[]string{f.staff1.ID, otherStaff.ID}}, "staff_ids[1]: employee is not in your branch"},
+		{"เลื่อนไปเวลาที่ผ่านไปแล้ว", appointment.UpdateAppointmentRequest{StartAt: f.at(-48), EndAt: f.at(-47)}, "end_at must be in the future"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := svc.Update(ctx, f.user, a.ID, tc.req)
+			requireRoomError(t, err, _package.CodeValidation, tc.detail)
+		})
+	}
+	row := appointmentRow(t, tx, a.ID)
+	assert.Equal(t, f.room.ID, row.RoomID)
+	assert.Equal(t, f.customer.ID, row.CustomerID)
+}
+
+// คิวที่เวลาผ่านไปแล้วแต่ยังไม่ปิดสถานะ และพนักงานในคิวลาออกแล้ว: ยังแก้หมายเหตุได้
+// แม้หน้าเว็บส่งทุกช่องกลับมา (ค่าเดิมไม่ถูกเช็คซ้ำ) · แต่เพิ่มพนักงานที่ลาออกแล้วเข้าคิวใหม่ไม่ได้
+func TestAppointmentUpdate_UnchangedValuesNotRechecked(t *testing.T) {
+	tx := newTx(t)
+	f := newBookingFixture(t, tx)
+	svc := appointmentService(tx)
+	start, end := f.base.Add(-38*time.Hour), f.base.Add(-37*time.Hour) // เมื่อวาน 10:00–11:00
+	a := mkAppointmentAt(t, tx, f.room.ID, start, end, "booked", f.staff1)
+	require.NoError(t, tx.Model(&f.staff1).Update("is_active", false).Error)
+	require.NoError(t, tx.Model(&f.room).Update("is_active", false).Error)
+
+	got, err := svc.Update(ctx, f.user, a.ID, appointment.UpdateAppointmentRequest{
+		CustomerID: &a.CustomerID, RoomID: &f.room.ID, StaffIDs: &[]string{f.staff1.ID, f.staff2.ID}, Note: ptrTo("ลูกค้าโทรมา"),
+		StartAt: ptrTo(start.UTC().Format(time.RFC3339)), EndAt: ptrTo(end.UTC().Format(time.RFC3339)),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "ลูกค้าโทรมา", got.Note)
+	assert.Len(t, got.Staff, 2)
+
+	b := f.book(t, tx, f.room2.ID, 10, 11)
+	_, err = svc.Update(ctx, f.user, b.ID, appointment.UpdateAppointmentRequest{StaffIDs: &[]string{f.staff1.ID}})
+	requireRoomError(t, err, _package.CodeValidation, "staff_ids[0]: employee is not active")
+}
+
+// ยกเลิก / ไม่มา = ปล่อยช่องให้คนอื่นจอง · มาแล้ว = ยังกันช่อง
+func TestAppointmentStatus_FreesSlot(t *testing.T) {
+	for status, free := range map[string]bool{"cancelled": true, "no-show": true, "done": false} {
+		t.Run(status, func(t *testing.T) {
+			tx := newTx(t)
+			f := newBookingFixture(t, tx)
+			svc := appointmentService(tx)
+			a := f.book(t, tx, f.room.ID, 10, 11, f.staff1.ID)
+
+			got, err := svc.UpdateStatus(ctx, f.user, a.ID, appointment.UpdateStatusRequest{Status: status})
+			require.NoError(t, err)
+			assert.Equal(t, status, got.Status)
+			assert.Len(t, got.Staff, 1)
+
+			_, err = svc.Create(ctx, f.user, f.req(f.room.ID, 10, 11))
+			if free {
+				require.NoError(t, err)
+			} else {
+				requireRoomError(t, err, _package.CodeConflict, "room is already booked")
+			}
+		})
+	}
+}
+
+// ลบคิว booked: หายจริงทั้งคิวและพนักงาน แล้วช่องว่าง
+func TestAppointmentDelete_RemovesRowAndFreesSlot(t *testing.T) {
+	tx := newTx(t)
+	f := newBookingFixture(t, tx)
+	svc := appointmentService(tx)
+	a := f.book(t, tx, f.room.ID, 10, 11, f.staff1.ID, f.staff2.ID)
+	keep := f.book(t, tx, f.room.ID, 12, 13, f.staff1.ID)
+
+	require.NoError(t, svc.Delete(ctx, f.user, a.ID))
+	appts, staff := countAppointments(t, tx, f.room.ID)
+	assert.Equal(t, int64(1), appts)
+	assert.Equal(t, int64(1), staff, "พนักงานของคิวอื่นต้องไม่หาย")
+	assert.Equal(t, "booked", appointmentRow(t, tx, keep.ID).Status)
+	var orphans int64
+	require.NoError(t, tx.Model(&models.AppointmentStaff{}).Where("appointment_id = ?", a.ID).Count(&orphans).Error)
+	assert.Equal(t, int64(0), orphans)
+
+	f.book(t, tx, f.room.ID, 10, 11)
+	requireRoomError(t, svc.Delete(ctx, f.user, a.ID), _package.CodeNotFound, "appointment not found")
+}
+
+// คิวที่จบไปแล้วเป็นประวัติ: แก้ เปลี่ยนสถานะ ลบ ได้ 409 และข้อมูลไม่หาย
+// คิวของสาขาอื่น: ได้ 404 ทั้งสามเส้น
+func TestAppointmentChange_ClosedOrOtherBranch(t *testing.T) {
+	tx := newTx(t)
+	f := newBookingFixture(t, tx)
+	svc := appointmentService(tx)
+	ops := map[string]func(user *currentuser.CurrentUser, id string) error{
+		"แก้": func(u *currentuser.CurrentUser, id string) error {
+			_, err := svc.Update(ctx, u, id, appointment.UpdateAppointmentRequest{Note: ptrTo("x")})
+			return err
+		},
+		"เปลี่ยนสถานะ": func(u *currentuser.CurrentUser, id string) error {
+			_, err := svc.UpdateStatus(ctx, u, id, appointment.UpdateStatusRequest{Status: "cancelled"})
+			return err
+		},
+		"ลบ": func(u *currentuser.CurrentUser, id string) error { return svc.Delete(ctx, u, id) },
+	}
+
+	for i, status := range []string{"done", "no-show", "cancelled"} {
+		from := f.base.Add(time.Duration(10+2*i) * time.Hour)
+		a := mkAppointmentAt(t, tx, f.room.ID, from, from.Add(time.Hour), status, f.staff1)
+		for name, op := range ops {
+			t.Run(status+"/"+name, func(t *testing.T) {
+				requireRoomError(t, op(f.user, a.ID), _package.CodeConflict, "current status: "+status)
+				row := appointmentRow(t, tx, a.ID)
+				assert.Equal(t, status, row.Status)
+				assert.Equal(t, "", row.Note)
+			})
+		}
+	}
+	appts, staff := countAppointments(t, tx, f.room.ID)
+	assert.Equal(t, int64(3), appts)
+	assert.Equal(t, int64(3), staff)
+
+	mine := f.book(t, tx, f.room2.ID, 10, 11)
+	other := mkBranch(t, tx)
+	stranger := &currentuser.CurrentUser{ID: "itest-other", Role: "branch", BranchID: &other.ID}
+	for name, op := range ops {
+		t.Run("สาขาอื่น/"+name, func(t *testing.T) {
+			requireRoomError(t, op(stranger, mine.ID), _package.CodeNotFound, "appointment not found")
+			assert.Equal(t, "booked", appointmentRow(t, tx, mine.ID).Status)
+		})
+	}
+}
+
+// เขียนคิวห้องเดียวกันพร้อมกัน ต้องได้ผลปกติหรือ 409 เท่านั้น ห้ามเป็น deadlock (500)
+// ใช้ db จริงหลาย connection (transaction เดียวทดสอบการล็อกไม่ได้) จึงลบข้อมูลเองตอนจบ
+func TestAppointment_ConcurrentWritesNoDeadlock(t *testing.T) {
+	f := newBookingFixture(t, db)
+	t.Cleanup(func() {
+		rooms := []string{f.room.ID, f.room2.ID}
+		for _, err := range []error{
+			db.Exec("DELETE FROM appointment_staff WHERE appointment_id IN (SELECT id FROM appointments WHERE room_id IN ?)", rooms).Error,
+			db.Exec("DELETE FROM appointments WHERE room_id IN ?", rooms).Error,
+			db.Exec("DELETE FROM rooms WHERE branch_id = ?", f.branch.ID).Error,
+			db.Exec("DELETE FROM employees WHERE branch_id = ?", f.branch.ID).Error,
+			db.Exec("DELETE FROM customers WHERE id = ?", f.customer.ID).Error,
+			db.Exec("DELETE FROM branches WHERE id = ?", f.branch.ID).Error,
+		} {
+			assert.NoError(t, err)
+		}
+	})
+	svc := appointmentService(db)
+
+	// together รันพร้อมกันทุกตัว คืนจำนวนที่สำเร็จ · error อื่นนอกจาก 409 = เทสต์พัง
+	together := func(ops ...func() error) int {
+		gate, errs := make(chan struct{}), make(chan error, len(ops))
+		for _, op := range ops {
+			go func() { <-gate; errs <- op() }()
+		}
+		close(gate)
+		ok := 0
+		for range ops {
+			err := <-errs
+			if err == nil {
+				ok++
+				continue
+			}
+			requireRoomError(t, err, _package.CodeConflict, "")
+		}
+		return ok
+	}
+	create := func(roomID string, from, to float64) func() error {
+		return func() error { _, err := svc.Create(ctx, f.user, f.req(roomID, from, to)); return err }
+	}
+	move := func(id, roomID string) func() error {
+		return func() error {
+			_, err := svc.Update(ctx, f.user, id, appointment.UpdateAppointmentRequest{RoomID: &roomID})
+			return err
+		}
+	}
+
+	for round := range 15 {
+		from := float64(round) // ชั่วโมงละรอบ ไม่ทับรอบอื่น
+
+		// 8 คนจองช่องเดียวกัน: ได้คนเดียว
+		same := create(f.room.ID, from, from+1)
+		assert.Equal(t, 1, together(same, same, same, same, same, same, same, same))
+
+		// สลับห้องกัน + มีคนจองทับทั้งสองห้อง: ช่องเต็มอยู่แล้ว ทุกคำสั่งได้ 409
+		var a models.Appointment
+		require.NoError(t, db.First(&a, "room_id = ? AND start_at = ?", f.room.ID, f.base.Add(time.Duration(round)*time.Hour)).Error)
+		b := f.book(t, db, f.room2.ID, from, from+1)
+		assert.Equal(t, 0, together(move(a.ID, f.room2.ID), move(b.ID, f.room.ID),
+			create(f.room.ID, from, from+1), create(f.room2.ID, from, from+1)))
+
+		// กด "มาแล้ว" พร้อมกันสองคน และมีคนจองทับ: มาแล้วสำเร็จคนเดียว
+		done := func() error {
+			_, err := svc.UpdateStatus(ctx, f.user, a.ID, appointment.UpdateStatusRequest{Status: "done"})
+			return err
+		}
+		assert.Equal(t, 1, together(done, done, same, same))
+	}
+}

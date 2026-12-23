@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +29,25 @@ type fakeStore struct {
 	gotIDs    []string
 	created   *NewAppointment // ค่าที่ service ส่งมาบันทึก (nil = ไม่ได้เรียก)
 	createErr error
+
+	calls     []string // เส้นที่แก้คิวเดิม: "update|<id>|<branch>" เป็นต้น
+	changes   Changes
+	changeErr error
+}
+
+func (s *fakeStore) Update(_ context.Context, id, branchID string, ch Changes) error {
+	s.calls, s.changes = append(s.calls, "update|"+id+"|"+branchID), ch
+	return s.changeErr
+}
+
+func (s *fakeStore) SetStatus(_ context.Context, id, branchID, status string) error {
+	s.calls = append(s.calls, "status|"+id+"|"+branchID+"|"+status)
+	return s.changeErr
+}
+
+func (s *fakeStore) Delete(_ context.Context, id, branchID string) error {
+	s.calls = append(s.calls, "delete|"+id+"|"+branchID)
+	return s.changeErr
 }
 
 func (s *fakeStore) Create(_ context.Context, in NewAppointment) (string, error) {
@@ -40,6 +60,9 @@ func (s *fakeStore) Create(_ context.Context, in NewAppointment) (string, error)
 
 func (s *fakeStore) FindByID(_ context.Context, id string) (*models.Appointment, error) {
 	in := s.created
+	if in == nil {
+		in = &NewAppointment{}
+	}
 	return &models.Appointment{
 		ID: id, RoomID: in.RoomID, CustomerID: in.CustomerID, StartAt: in.StartAt, EndAt: in.EndAt,
 		Status: "booked", Note: in.Note,
@@ -326,4 +349,123 @@ func TestCreate_PassesRepositoryError(t *testing.T) {
 	store := &fakeStore{createErr: roomTaken()}
 	_, err := newService(store, someMoment).Create(context.Background(), branchUser, validCreate())
 	requireAppError(t, err, _package.CodeConflict, "room is already booked for this time")
+}
+
+// ---------- PATCH / DELETE /api/appointments/:id ----------
+
+const apptID = "aaaaaaaa-7777-7777-7777-777777777777"
+
+// ทุกเส้นที่แก้คิวเดิม: ใช้ได้เฉพาะบัญชีสาขา · id ต้องเป็น UUID · ผิดแล้วต้องไม่ถึง repository
+func TestChange_AuthorizeAndID(t *testing.T) {
+	ops := map[string]func(Service, *currentuser.CurrentUser, string) error{
+		"แก้": func(s Service, u *currentuser.CurrentUser, id string) error {
+			_, err := s.Update(context.Background(), u, id, UpdateAppointmentRequest{Note: ptr("x")})
+			return err
+		},
+		"เปลี่ยนสถานะ": func(s Service, u *currentuser.CurrentUser, id string) error {
+			_, err := s.UpdateStatus(context.Background(), u, id, UpdateStatusRequest{Status: "done"})
+			return err
+		},
+		"ลบ": func(s Service, u *currentuser.CurrentUser, id string) error {
+			return s.Delete(context.Background(), u, id)
+		},
+	}
+	for name, op := range ops {
+		t.Run(name, func(t *testing.T) {
+			store := &fakeStore{}
+			svc := newService(store, someMoment)
+			for _, user := range []*currentuser.CurrentUser{admin, {ID: "x", Role: "branch"}, nil} {
+				requireAppError(t, op(svc, user, apptID), _package.CodeForbidden, "Only branch accounts can change appointments")
+			}
+			requireAppError(t, op(svc, branchUser, "abc"), _package.CodeValidation, "id must be a valid UUID")
+			assert.Empty(t, store.calls)
+
+			// ผ่านแล้วส่ง id (ตัวพิมพ์เล็ก) กับสาขาของผู้ใช้ให้ repository
+			require.NoError(t, op(svc, branchUser, strings.ToUpper(apptID)))
+			require.Len(t, store.calls, 1)
+			assert.Contains(t, store.calls[0], "|"+apptID+"|"+ownBranchID)
+
+			// error จาก repository ส่งต่อไปตรง ๆ
+			store.changeErr = notBooked("done")
+			requireAppError(t, op(svc, branchUser, apptID), _package.CodeConflict, "only booked appointments can be changed (current status: done)")
+		})
+	}
+}
+
+// ช่องที่ไม่ส่งต้องเป็น nil (ไม่แก้) ไม่ใช่ค่าว่าง
+func TestUpdate_OnlySentFields(t *testing.T) {
+	store := &fakeStore{}
+	svc := newService(store, someMoment)
+
+	_, err := svc.Update(context.Background(), branchUser, apptID, UpdateAppointmentRequest{Note: ptr("  โทรแล้ว ")})
+	require.NoError(t, err)
+	assert.Equal(t, Changes{Note: ptr("โทรแล้ว"), Now: someMoment}, store.changes)
+
+	// [] = เอาพนักงานออกหมด ต้องต่างจากไม่ส่ง · "" = ลบหมายเหตุ
+	_, err = svc.Update(context.Background(), branchUser, apptID, UpdateAppointmentRequest{StaffIDs: &[]string{}, Note: ptr("")})
+	require.NoError(t, err)
+	require.NotNil(t, store.changes.StaffIDs)
+	assert.Empty(t, *store.changes.StaffIDs)
+	assert.Equal(t, "", *store.changes.Note)
+	assert.Nil(t, store.changes.RoomID)
+	assert.Nil(t, store.changes.StartAt)
+
+	_, err = svc.Update(context.Background(), branchUser, apptID, UpdateAppointmentRequest{
+		CustomerID: ptr(customerID), RoomID: ptr(" " + roomID + " "), StaffIDs: &[]string{staffB},
+		StartAt: ptr("2026-12-24T13:00:00+07:00"), EndAt: ptr("2026-12-24T14:00:00+07:00"),
+	})
+	require.NoError(t, err)
+	ch := store.changes
+	assert.Equal(t, customerID, *ch.CustomerID)
+	assert.Equal(t, roomID, *ch.RoomID)
+	assert.Equal(t, []string{staffB}, *ch.StaffIDs)
+	assert.True(t, ch.StartAt.Equal(bangkokTime(2026, 12, 24, 13, 0)))
+	assert.True(t, ch.EndAt.Equal(bangkokTime(2026, 12, 24, 14, 0)))
+	assert.Nil(t, ch.Note)
+}
+
+func TestUpdate_Invalid(t *testing.T) {
+	start, end := ptr("2026-12-24T10:00:00+07:00"), ptr("2026-12-24T11:00:00+07:00")
+	cases := []struct {
+		name   string
+		req    UpdateAppointmentRequest
+		detail string
+	}{
+		{"ไม่ส่งอะไรเลย", UpdateAppointmentRequest{}, "at least one of"},
+		{"ลูกค้าว่าง", UpdateAppointmentRequest{CustomerID: ptr("")}, "customer_id is required"},
+		{"ลูกค้าไม่ใช่ UUID", UpdateAppointmentRequest{CustomerID: ptr("abc")}, "customer_id must be a valid UUID"},
+		{"ห้องไม่ใช่ UUID", UpdateAppointmentRequest{RoomID: ptr("1")}, "room_id must be a valid UUID"},
+		{"ส่งแค่เวลาเริ่ม", UpdateAppointmentRequest{StartAt: start}, "start_at and end_at must be sent together"},
+		{"ส่งแค่เวลาจบ", UpdateAppointmentRequest{EndAt: end}, "start_at and end_at must be sent together"},
+		{"จบก่อนเริ่ม", UpdateAppointmentRequest{StartAt: end, EndAt: start}, "end_at must be after start_at"},
+		{"เวลาไม่มีโซน", UpdateAppointmentRequest{StartAt: ptr("2026-12-24T10:00:00"), EndAt: end}, "start_at must be an RFC 3339 time"},
+		{"ยาวเกิน 12 ชม.", UpdateAppointmentRequest{StartAt: start, EndAt: ptr("2026-12-24T22:01:00+07:00")}, "at most 12 hours"},
+		{"พนักงานซ้ำ", UpdateAppointmentRequest{StaffIDs: &[]string{staffA, staffA}}, "staff_ids[1] is a duplicate"},
+		{"หมายเหตุยาวเกิน", UpdateAppointmentRequest{Note: ptr(strings.Repeat("ก", maxNoteChars+1))}, "note must be at most 500 characters"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &fakeStore{}
+			_, err := newService(store, someMoment).Update(context.Background(), branchUser, apptID, tc.req)
+			requireAppError(t, err, _package.CodeValidation, tc.detail)
+			assert.Empty(t, store.calls, "ต้องไม่ถึง repository")
+		})
+	}
+}
+
+func TestUpdateStatus_Values(t *testing.T) {
+	for _, status := range []string{"done", "cancelled", "no-show"} {
+		store := &fakeStore{}
+		_, err := newService(store, someMoment).UpdateStatus(context.Background(), branchUser, apptID, UpdateStatusRequest{Status: status})
+		require.NoError(t, err, status)
+		assert.Equal(t, []string{"status|" + apptID + "|" + ownBranchID + "|" + status}, store.calls)
+	}
+	for status, detail := range map[string]string{
+		"": "status is required", "booked": "status must be one of", "Done": "status must be one of", "noshow": "status must be one of",
+	} {
+		store := &fakeStore{}
+		_, err := newService(store, someMoment).UpdateStatus(context.Background(), branchUser, apptID, UpdateStatusRequest{Status: status})
+		requireAppError(t, err, _package.CodeValidation, detail)
+		assert.Empty(t, store.calls)
+	}
 }

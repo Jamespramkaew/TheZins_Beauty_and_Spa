@@ -1,18 +1,33 @@
 import { useId } from 'react'
-import { FiArrowUpRight, FiClock, FiFileText, FiPhone, FiUser, FiUsers } from 'react-icons/fi'
+import {
+  FiArrowUpRight,
+  FiCheckCircle,
+  FiClock,
+  FiEdit2,
+  FiFileText,
+  FiPhone,
+  FiTrash2,
+  FiUser,
+  FiUsers,
+  FiUserX,
+} from 'react-icons/fi'
 import { LuDoorOpen } from 'react-icons/lu'
 import { Link } from 'react-router-dom'
 import Modal from '../../../components/Modal'
 import { formatDateTime } from '../../../utils/date'
 import { roleLabel } from '../../employees/employeeUtils'
+import { outlineButtonClass, primaryButtonClass } from '../../stocks/components/styles'
 import { ModalHeader } from '../../stocks/components/ui'
 import { customerName, durationLabel, formatLongDate, formatRange } from '../appointmentUtils'
 import StatusBadge from './StatusBadge'
 
-// Read-only details of one appointment, as a drawer from the right
-function AppointmentDrawer({ appointment, date, onClose }) {
+// Details of one appointment, as a drawer from the right.
+// canManage (branch accounts) shows the buttons, and only while it is still booked — after that it is history.
+//   onEdit()  onAction('done' | 'no-show' | 'cancelled' | 'delete') — the page opens the form / confirm dialog
+function AppointmentDrawer({ appointment, date, canManage, onClose, onEdit, onAction }) {
   const titleId = useId()
   const { customer, room, staff } = appointment
+  const editable = canManage && appointment.status === 'booked'
   return (
     <Modal onClose={onClose} labelledBy={titleId} placement="right" className="sm:max-w-[420px]">
       <ModalHeader titleId={titleId} title="รายละเอียดคิว" subtitle={formatLongDate(date)} onClose={onClose} />
@@ -83,11 +98,43 @@ function AppointmentDrawer({ appointment, date, onClose }) {
           </Section>
         )}
 
-        <p className="flex items-center gap-1.5 border-t border-line pt-4 text-xs text-subtle">
-          <FiClock className="size-3.5" />
-          จองเมื่อ {formatDateTime(appointment.created_at)}
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-4 text-xs text-subtle">
+          <p className="flex items-center gap-1.5">
+            <FiClock className="size-3.5" />
+            จองเมื่อ {formatDateTime(appointment.created_at)}
+          </p>
+          {editable && (
+            <button
+              type="button"
+              onClick={() => onAction('delete')}
+              className="flex h-9 items-center gap-1.5 rounded-control px-2.5 text-sm font-medium text-danger transition hover:bg-danger-bg focus-visible:ring-3 focus-visible:ring-danger/20 focus-visible:outline-none"
+            >
+              <FiTrash2 className="size-3.5" />
+              กรอกผิด ลบคิว
+            </button>
+          )}
+        </div>
       </div>
+
+      {editable && (
+        <div className="grid grid-cols-2 gap-2.5 border-t border-line px-5 py-4 sm:px-6">
+          <button type="button" onClick={() => onAction('done')} className={primaryButtonClass}>
+            <FiCheckCircle className="size-4" />
+            มาแล้ว
+          </button>
+          <button type="button" onClick={() => onAction('no-show')} className={outlineButtonClass}>
+            <FiUserX className="size-4" />
+            ไม่มา
+          </button>
+          <button type="button" onClick={onEdit} className={outlineButtonClass}>
+            <FiEdit2 className="size-4" />
+            แก้ไข / เลื่อน
+          </button>
+          <button type="button" onClick={() => onAction('cancelled')} className={`${outlineButtonClass} text-danger!`}>
+            ยกเลิกคิว
+          </button>
+        </div>
+      )}
     </Modal>
   )
 }

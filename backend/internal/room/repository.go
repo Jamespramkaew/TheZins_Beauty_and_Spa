@@ -73,7 +73,7 @@ func (r *repository) CreateRoom(ctx context.Context, room *models.Room) error {
 //
 // ปิดห้อง (is_active = false): ล็อกแถวห้อง (FOR UPDATE) แล้วนับคิว booked ที่ยังไม่จบ
 // มีคิว = ไม่แก้อะไรเลย คืนจำนวนคิว (upcoming > 0) ให้ service ตอบ 409
-// การจองคิวต้องล็อกแถวห้องแบบ FOR SHARE แล้วค่อยเช็ค is_active
+// การจอง / แก้คิวล็อกแถวห้องเดียวกัน (appointment.lockRooms) แล้วค่อยเช็ค is_active
 // ถ้าจองกับปิดห้องพร้อมกัน อีกฝ่ายจะรอจนฝ่ายแรก commit คิวจึงไม่หลุดเข้าห้องที่ปิดแล้ว
 func (r *repository) UpdateRoom(ctx context.Context, id string, fields map[string]any) (int64, error) {
 	var upcoming int64
