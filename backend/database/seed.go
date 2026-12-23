@@ -130,6 +130,8 @@ func SeedStocks(db *gorm.DB) error {
 		{Name: stockMask, IsSellable: false, Category: "normal", UsesPerUnit: 10, MinQty: 2},
 		// ของใช้ในร้าน ห้ามขาย 1 ขวดใช้ได้ 15 ครั้ง
 		{Name: stockOil, IsSellable: false, Category: "normal", UsesPerUnit: 15, MinQty: 1},
+		// ของใช้ในร้าน ห้ามขาย ใช้ครั้งละแผ่นแล้วทิ้ง
+		{Name: stockSheetMask, IsSellable: false, Category: "normal", UsesPerUnit: 1, MinQty: 5},
 	}
 
 	for _, s := range stocks {

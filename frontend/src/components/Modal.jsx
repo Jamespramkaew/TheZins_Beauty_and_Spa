@@ -1,7 +1,9 @@
 import { useEffect, useRef } from 'react'
+import { createPortal } from 'react-dom'
 
 // Esc calls onClose. Children that handle Esc themselves (e.g. an open combobox) should stopPropagation.
 // placement="right" renders a full-height drawer from the right edge; clicking the backdrop closes it.
+// Rendered into <body> so parent layout styles (e.g. space-y margins) can't shrink the backdrop.
 function Modal({
   onClose,
   labelledBy,
@@ -33,7 +35,7 @@ function Modal({
   }
 
   if (placement === 'right') {
-    return (
+    return createPortal(
       <div onKeyDown={onKeyDown} className="fixed inset-0 z-40 flex justify-end bg-ink/45">
         <div className="flex-1" onClick={onClose} aria-hidden="true" />
         <div
@@ -47,11 +49,12 @@ function Modal({
         >
           {children}
         </div>
-      </div>
+      </div>,
+      document.body,
     )
   }
 
-  return (
+  return createPortal(
     <div
       onKeyDown={onKeyDown}
       className={`fixed inset-0 z-40 flex justify-center bg-ink/45 ${
@@ -73,7 +76,8 @@ function Modal({
       >
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
 
