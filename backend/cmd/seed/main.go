@@ -63,6 +63,11 @@ func main() {
 	}
 	log.Println("✅ Seeded employees")
 
+	if err := database.SeedRooms(db); err != nil {
+		log.Fatalf("Failed to seed rooms: %v", err)
+	}
+	log.Println("✅ Seeded rooms")
+
 	if err := database.SeedCourses(db); err != nil {
 		log.Fatalf("Failed to seed courses: %v", err)
 	}
