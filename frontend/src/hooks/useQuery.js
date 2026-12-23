@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 
+// One word for a query's state, for pickers: 'loading' | 'error' | 'ready'
+export const queryStatus = (query) => (query.error ? 'error' : query.loaded && !query.loading ? 'ready' : 'loading')
+
 // Runs `fetcher(params)` whenever params (or refreshKey) change. `fetcher` must be stable (a module-level API function).
 // While a request is in flight the previous data stays on screen (loading = true), like useCourses.
 // Responses that arrive after params changed again are ignored.

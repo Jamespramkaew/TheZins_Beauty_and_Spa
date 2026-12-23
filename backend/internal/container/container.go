@@ -55,11 +55,14 @@ func NewContainer(db *gorm.DB, cfg *config.Config) *Container {
 	stockService := stock.NewService(stockRepository)
 	stockHandler := stock.NewHandler(stockService)
 
-	// Initialize Branch / Employee (อ่านอย่างเดียว handler เรียก repository ตรง ไม่มี service)
+	// Initialize Branch (อ่านอย่างเดียว handler เรียก repository ตรง ไม่มี service)
 	branchRepository := branch.NewRepository(db)
 	branchHandler := branch.NewHandler(branchRepository)
+
+	// Initialize Employee (stock-log / stock-container ใช้ employeeRepository ตรงเพื่อตรวจพนักงาน)
 	employeeRepository := employee.NewRepository(db)
-	employeeHandler := employee.NewHandler(employeeRepository)
+	employeeService := employee.NewService(employeeRepository, branchRepository) // branch: ตรวจสาขาตอนเพิ่ม/ย้ายพนักงาน
+	employeeHandler := employee.NewHandler(employeeService)
 
 	// Initialize Stock Log Module
 	stockLogRepository := stocklog.NewRepository(db)
