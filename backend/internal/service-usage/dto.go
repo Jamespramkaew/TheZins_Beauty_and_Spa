@@ -22,6 +22,7 @@ type CustomerCourse struct {
 	OrderDate     time.Time       `json:"order_date"`
 	CourseID      *string         `json:"course_id"`
 	CourseName    string          `json:"course_name"`
+	ServiceComm   decimal.Decimal `json:"service_comm"` // ค่ามือต่อครั้ง = ค่าที่ POST /course-usages ใช้คิดจริง
 	TotalSession  int             `json:"total_session"`
 	Used          int             `json:"used"`
 	Remaining     int             `json:"remaining"`
