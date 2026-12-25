@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"backend/internal/credit"
 	"backend/internal/currentuser"
 	"backend/internal/models"
 	_package "backend/package"
@@ -42,6 +43,9 @@ func validateRecord(req RecordUsageRequest) error {
 	}
 	if !uuidPattern.MatchString(req.RequestID) {
 		return badRequest("request_id must be a UUID")
+	}
+	if req.CourseID != nil && !uuidPattern.MatchString(*req.CourseID) {
+		return badRequest("course_id must be a UUID")
 	}
 	switch req.CommissionMode {
 	case ModeEach, ModeSplit, ModeCustom:
@@ -113,10 +117,10 @@ func computeCommissions(mode string, staff []RecordStaffInput, c decimal.Decimal
 func (r *repository) RecordUsage(ctx context.Context, branchID string, req RecordUsageRequest) (UsageResult, error) {
 	var result UsageResult
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// 1. ล็อกรายการคอร์ส: คำขอของรายการเดียวกันต้องรอคิว (กันเปิด 2 แท็บแล้วใช้เกิน)
+		// 1. ล็อกรายการคอร์ส/วงเงิน: คำขอของรายการเดียวกันต้องรอคิว (กันเปิด 2 แท็บแล้วใช้เกิน)
 		var item models.OrderItem
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("id = ? AND item_type = ?", req.OrderItemID, "course").
+			Where("id = ? AND item_type IN ?", req.OrderItemID, []string{"course", "credit"}).
 			Take(&item).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return errOrderItemMissing
@@ -142,33 +146,21 @@ func (r *repository) RecordUsage(ctx context.Context, branchID string, req Recor
 		// 3. หมดอายุ: expires_at เป็น DATE วันนั้นเองยังใช้ได้ · NULL = ไม่หมดอายุ
 		today := time.Now().In(bangkok).Format(time.DateOnly)
 		if item.ExpiresAt != nil && item.ExpiresAt.Format(time.DateOnly) < today {
+			if item.ItemType == "credit" {
+				return badRequest("credit expired")
+			}
 			return badRequest("course expired")
 		}
 
-		// 4. ครั้งคงเหลือ
-		used, err := countUsed(tx, item.ID)
+		// 4–5. ตามชนิดรายการ: คอร์ส = ครั้งคงเหลือ + จ่ายครบ · วงเงิน = คอร์สที่ตกลง + ยอดพอ
+		var check usageCheck
+		if item.ItemType == "credit" {
+			check, err = checkCredit(tx, item, branchID, req.CourseID)
+		} else {
+			check, err = checkCourse(tx, item, req.CourseID)
+		}
 		if err != nil {
 			return err
-		}
-		total := 0
-		if item.TotalSession != nil {
-			total = *item.TotalSession
-		}
-		if used >= total {
-			return badRequest("no sessions left")
-		}
-
-		// 5. บิลต้องจ่ายครบ
-		var outstanding decimal.Decimal
-		err = tx.Raw(`SELECT
-			(SELECT COALESCE(SUM(qty * unit_price - discount), 0) FROM order_items WHERE order_id = @o) -
-			(SELECT COALESCE(SUM(amount), 0) FROM payments WHERE order_id = @o)`,
-			map[string]any{"o": item.OrderID}).Scan(&outstanding).Error
-		if err != nil {
-			return fmt.Errorf("outstanding: %w", err)
-		}
-		if outstanding.IsPositive() {
-			return badRequest("order not fully paid: outstanding %s", outstanding.StringFixed(2))
 		}
 
 		// 6. พนักงาน: โหลดทีเดียว ต้องมีจริง active และอยู่สาขาผู้ใช้
@@ -197,11 +189,8 @@ func (r *repository) RecordUsage(ctx context.Context, branchID string, req Recor
 		}
 
 		// 7. ค่ามือจาก courses.service_comm (คอร์สที่ถูกลบภายหลังยังใช้ต่อได้)
-		if item.CourseID == nil {
-			return fmt.Errorf("order item %s has no course_id", item.ID)
-		}
 		var course models.Course
-		if err := tx.Unscoped().Select("id", "service_comm").Take(&course, "id = ?", *item.CourseID).Error; err != nil {
+		if err := tx.Unscoped().Select("id", "service_comm").Take(&course, "id = ?", check.courseID).Error; err != nil {
 			return fmt.Errorf("load course: %w", err)
 		}
 		commissions, err := computeCommissions(req.CommissionMode, req.Staff, course.ServiceComm)
@@ -209,14 +198,16 @@ func (r *repository) RecordUsage(ctx context.Context, branchID string, req Recor
 			return err
 		}
 
-		// 8. บันทึกการใช้ (course_id / price_charged = NULL เพราะไม่ใช่ VIP)
+		// 8. บันทึกการใช้ (คอร์ส: course_id / price_charged = NULL · วงเงิน: คอร์สที่ใช้ + ราคาที่หัก)
 		requestID := req.RequestID
 		usage := models.ServiceUsage{
-			OrderItemID: item.ID,
-			BranchID:    branchID,
-			RequestID:   &requestID,
-			Note:        req.Note,
-			UsedAt:      time.Now(),
+			OrderItemID:  item.ID,
+			CourseID:     check.usageCourseID,
+			PriceCharged: check.priceCharged,
+			BranchID:     branchID,
+			RequestID:    &requestID,
+			Note:         req.Note,
+			UsedAt:       time.Now(),
 		}
 		if err := tx.Omit(clause.Associations).Create(&usage).Error; err != nil {
 			if errors.Is(err, gorm.ErrDuplicatedKey) {
@@ -239,7 +230,7 @@ func (r *repository) RecordUsage(ctx context.Context, branchID string, req Recor
 
 		// 10. ตัดสต็อก ล้ม = rollback ทั้งหมด
 		warnings, err := r.deductor.DeductForUsage(tx, UsageDeduction{
-			UsageID: usage.ID, CourseID: *item.CourseID, BranchID: branchID, EmployeeID: ids[0],
+			UsageID: usage.ID, CourseID: check.courseID, BranchID: branchID, EmployeeID: ids[0],
 		})
 		if err != nil {
 			return fmt.Errorf("deduct stock: %w", err)
@@ -250,7 +241,11 @@ func (r *repository) RecordUsage(ctx context.Context, branchID string, req Recor
 
 		result.UsageID = usage.ID
 		result.OrderItemID = item.ID
-		result.Remaining = total - used - 1
+		result.Remaining = check.remaining
+		if check.available != nil {
+			left := check.available.Sub(check.priceCharged.Decimal)
+			result.CreditAvailable = &left
+		}
 		result.Warnings = warnings
 		return nil
 	})
@@ -274,6 +269,14 @@ func (r *repository) replay(tx *gorm.DB, item models.OrderItem, usageID string) 
 	if err != nil {
 		return UsageResult{}, err
 	}
+	var available *decimal.Decimal
+	if item.ItemType == "credit" {
+		sum, err := creditSummary(tx, item)
+		if err != nil {
+			return UsageResult{}, err
+		}
+		available, used = &sum.Available, 0
+	}
 	var rows []models.UsageStaff
 	if err := tx.Where("usage_id = ?", usageID).Order("commission DESC, employee_id").Find(&rows).Error; err != nil {
 		return UsageResult{}, fmt.Errorf("load usage staff: %w", err)
@@ -287,11 +290,124 @@ func (r *repository) replay(tx *gorm.DB, item models.OrderItem, usageID string) 
 		total = *item.TotalSession
 	}
 	return UsageResult{
-		UsageID:     usageID,
-		OrderItemID: item.ID,
-		Remaining:   total - used,
-		Staff:       staff,
-		Warnings:    []ContainerWarning{},
-		Replayed:    true,
+		UsageID:         usageID,
+		OrderItemID:     item.ID,
+		Remaining:       total - used,
+		CreditAvailable: available,
+		Staff:           staff,
+		Warnings:        []ContainerWarning{},
+		Replayed:        true,
 	}, nil
+}
+
+// usageCheck = ผลด่านที่ 4–5: คอร์สที่ใช้จริง + ค่าที่ต้องบันทึก
+type usageCheck struct {
+	courseID      string              // คอร์สที่ทำบริการ (ค่ามือ + ตัดสต็อก)
+	usageCourseID *string             // service_usages.course_id (วงเงินเท่านั้น)
+	priceCharged  decimal.NullDecimal // service_usages.price_charged (วงเงินเท่านั้น)
+	remaining     int                 // คอร์ส: ครั้งที่เหลือหลังบันทึก · วงเงิน: 0
+	available     *decimal.Decimal    // วงเงิน: ใช้ได้ก่อนบันทึก
+}
+
+// checkCourse คอร์สปกติ: บิลยังไม่ถูกอัพ · มีครั้งเหลือ · บิลจ่ายครบ
+func checkCourse(tx *gorm.DB, item models.OrderItem, courseID *string) (usageCheck, error) {
+	if courseID != nil {
+		return usageCheck{}, badRequest("course_id is only for credit items")
+	}
+	if item.CourseID == nil {
+		return usageCheck{}, fmt.Errorf("order item %s has no course_id", item.ID)
+	}
+	// บิลที่อัพเป็นวงเงินแล้วหยุดใช้ (ครั้งที่เหลือแปลงเป็นยอดยกมาไปแล้ว)
+	// การอัพล็อกบรรทัดนี้ก่อนคิดยอด · เราถือล็อกอยู่ จึงเห็นผลการอัพที่ commit แล้วเสมอ
+	var upgraded int64
+	if err := tx.Model(&models.OrderItem{}).Where("upgraded_from_order_id = ?", item.OrderID).Count(&upgraded).Error; err != nil {
+		return usageCheck{}, fmt.Errorf("check upgraded: %w", err)
+	}
+	if upgraded > 0 {
+		return usageCheck{}, badRequest("order was upgraded to credit")
+	}
+
+	used, err := countUsed(tx, item.ID)
+	if err != nil {
+		return usageCheck{}, err
+	}
+	total := 0
+	if item.TotalSession != nil {
+		total = *item.TotalSession
+	}
+	if used >= total {
+		return usageCheck{}, badRequest("no sessions left")
+	}
+
+	var outstanding decimal.Decimal
+	err = tx.Raw(`SELECT
+		(SELECT COALESCE(SUM(qty * unit_price - discount - carry_over), 0) FROM order_items WHERE order_id = @o) -
+		(SELECT COALESCE(SUM(amount), 0) FROM payments WHERE order_id = @o)`,
+		map[string]any{"o": item.OrderID}).Scan(&outstanding).Error
+	if err != nil {
+		return usageCheck{}, fmt.Errorf("outstanding: %w", err)
+	}
+	if outstanding.IsPositive() {
+		return usageCheck{}, badRequest("order not fully paid: outstanding %s", outstanding.StringFixed(2))
+	}
+	return usageCheck{courseID: *item.CourseID, remaining: total - used - 1}, nil
+}
+
+// checkCredit วงเงิน: สาขาที่ขายเท่านั้น · คอร์สอยู่ในรายการที่ตกลง · ถึงมัดจำ · ราคาคอร์ส ≤ ใช้ได้อีก
+// ราคาที่หัก = ราคาคอร์สปัจจุบัน (server กำหนด ไม่รับจาก client)
+func checkCredit(tx *gorm.DB, item models.OrderItem, branchID string, courseID *string) (usageCheck, error) {
+	if courseID == nil {
+		return usageCheck{}, badRequest("course_id is required for credit items")
+	}
+	var order models.Order
+	if err := tx.Select("id", "branch_id").Take(&order, "id = ?", item.OrderID).Error; err != nil {
+		return usageCheck{}, fmt.Errorf("load order: %w", err)
+	}
+	if order.BranchID != branchID {
+		return usageCheck{}, badRequest("credit can be used only at the branch that sold it")
+	}
+	var allowed int64
+	if err := tx.Model(&models.CreditAllowedCourse{}).
+		Where("order_item_id = ? AND course_id = ?", item.ID, *courseID).Count(&allowed).Error; err != nil {
+		return usageCheck{}, fmt.Errorf("check allowed course: %w", err)
+	}
+	if allowed == 0 {
+		return usageCheck{}, badRequest("this course is not allowed for this credit")
+	}
+	var course models.Course
+	if err := tx.Unscoped().Select("id", "price").Take(&course, "id = ?", *courseID).Error; err != nil {
+		return usageCheck{}, fmt.Errorf("load course: %w", err)
+	}
+
+	sum, err := creditSummary(tx, item)
+	if err != nil {
+		return usageCheck{}, err
+	}
+	if sum.Status == credit.StatusBelowDeposit {
+		return usageCheck{}, badRequest("credit deposit not reached: pay %s more", sum.ToDeposit.StringFixed(2))
+	}
+	if course.Price.GreaterThan(sum.Available) {
+		return usageCheck{}, badRequest("credit not enough: available %s, course price %s", sum.Available.StringFixed(2), course.Price.StringFixed(2))
+	}
+	id := *courseID
+	return usageCheck{
+		courseID: id, usageCourseID: &id,
+		priceCharged: decimal.NewNullDecimal(course.Price),
+		available:    &sum.Available,
+	}, nil
+}
+
+// creditSummary ตัวเลขวงเงินจากประวัติ (สูตรใน package credit · ต้องถือล็อกบรรทัดอยู่จึงจะเชื่อได้)
+func creditSummary(tx *gorm.DB, item models.OrderItem) (credit.Summary, error) {
+	var payments, used decimal.Decimal
+	if err := tx.Model(&models.Payment{}).Where("order_id = ?", item.OrderID).
+		Select("COALESCE(SUM(amount), 0)").Scan(&payments).Error; err != nil {
+		return credit.Summary{}, fmt.Errorf("credit payments: %w", err)
+	}
+	if err := tx.Model(&models.ServiceUsage{}).Where("order_item_id = ?", item.ID).
+		Select("COALESCE(SUM(price_charged), 0)").Scan(&used).Error; err != nil {
+		return credit.Summary{}, fmt.Errorf("credit used: %w", err)
+	}
+	t := credit.Terms{DepositMin: item.DepositMin.Decimal, PackagePrice: item.UnitPrice, CreditAmount: item.CreditAmount.Decimal}
+	return credit.Compute(t, item.CarryOver, payments, used), nil
 }
