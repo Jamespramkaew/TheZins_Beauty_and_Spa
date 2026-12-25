@@ -38,6 +38,8 @@ type OrderDetail struct {
 	Paid        decimal.Decimal    `json:"paid"`        // Σ amount
 	Outstanding decimal.Decimal    `json:"outstanding"` // total − paid
 	Status      string             `json:"status"`      // paid / partial / unpaid
+	UpgradedTo  *OrderRef          `json:"upgraded_to"` // บิลวงเงินที่อัพไปแล้ว (null = ยังไม่อัพ) · มีค่า = บิลนี้หยุดใช้
+	Credit      *CreditInfo        `json:"credit"`      // ก้อนวงเงิน (null = ไม่ใช่บิลวงเงิน)
 }
 
 type Service interface {
@@ -45,6 +47,9 @@ type Service interface {
 	List(ctx context.Context, user *currentuser.CurrentUser, q ListOrdersQuery) ([]OrderRow, _package.PageMeta, error)
 	GetByID(ctx context.Context, user *currentuser.CurrentUser, id string) (*OrderDetail, error)
 	AddPayment(ctx context.Context, user *currentuser.CurrentUser, orderID string, req CreatePayment) (*OrderDetail, error)
+	CreateCredit(ctx context.Context, user *currentuser.CurrentUser, req CreateCredit) (*OrderDetail, error)
+	UpdateCreditTerms(ctx context.Context, user *currentuser.CurrentUser, orderID string, req UpdateCreditTerms) (*OrderDetail, error)
+	DeleteCredit(ctx context.Context, user *currentuser.CurrentUser, orderID string) error
 }
 
 type service struct {
@@ -330,7 +335,12 @@ func (s *service) GetByID(ctx context.Context, user *currentuser.CurrentUser, id
 		return nil, ErrNotFound
 	}
 
-	return buildDetail(*order, items, payments), nil
+	detail := buildDetail(*order, items, payments)
+	detail.UpgradedTo, detail.Credit, err = s.repository.CreditExtras(ctx, id, items, detail.Paid)
+	if err != nil {
+		return nil, err
+	}
+	return detail, nil
 }
 
 // AddPayment บันทึกการจ่ายเพิ่มให้บิล (สาขาเจ้าของบิล หรือ admin) แล้วส่งบิลที่อัปเดตแล้วกลับ
@@ -358,7 +368,7 @@ func (s *service) AddPayment(ctx context.Context, user *currentuser.CurrentUser,
 func buildDetail(order models.Order, items []models.OrderItem, payments []models.Payment) *OrderDetail {
 	total := decimal.Zero
 	for _, it := range items {
-		total = total.Add(it.UnitPrice.Mul(decimal.NewFromInt(int64(it.Qty))).Sub(it.Discount))
+		total = total.Add(lineTotal(it))
 	}
 	paid := decimal.Zero
 	for _, p := range payments {
@@ -374,6 +384,12 @@ func buildDetail(order models.Order, items []models.OrderItem, payments []models
 		Outstanding: total.Sub(paid),
 		Status:      statusOf(total, paid),
 	}
+}
+
+// lineTotal ยอดของ 1 บรรทัด = qty × unit_price − discount − carry_over
+// (carry_over มีเฉพาะบรรทัดวงเงินที่อัพมา = เงินที่จ่ายไปแล้วในบิลเดิม · ต้องตรงกับสูตร SQL ใน repository)
+func lineTotal(it models.OrderItem) decimal.Decimal {
+	return it.UnitPrice.Mul(decimal.NewFromInt(int64(it.Qty))).Sub(it.Discount).Sub(it.CarryOver)
 }
 
 // statusOf สถานะการจ่ายของบิล (เงื่อนไขต้องตรงกับการกรอง status ใน repository.List)

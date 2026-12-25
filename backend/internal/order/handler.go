@@ -25,9 +25,12 @@ func NewHandler(service Service) *Handler {
 func (h *Handler) RegisterRoutes(router fiber.Router) {
 	orders := router.Group("/orders", middleware.AuthMiddleware)
 	orders.Post("", middleware.ReqEmptyCheck, h.Create)
+	orders.Post("/credit", middleware.ReqEmptyCheck, h.CreateCredit) // ขายวงเงิน / อัพคอร์ส (#61)
 	orders.Get("", h.List)
 	orders.Get("/:id", h.GetByID)
 	orders.Post("/:id/payments", middleware.ReqEmptyCheck, h.AddPayment)
+	orders.Patch("/:id/credit", middleware.ReqEmptyCheck, h.UpdateCreditTerms)
+	orders.Delete("/:id", h.DeleteCredit) // ลบได้เฉพาะบิลวงเงินที่ยังไม่จ่ายและยังไม่ใช้
 }
 
 // Create POST /api/orders
@@ -104,4 +107,53 @@ func (h *Handler) AddPayment(c fiber.Ctx) error {
 	}
 	return _package.SendJSON(c, fiber.StatusCreated,
 		_package.SuccessResponse("Payment recorded successfully", order))
+}
+
+// CreateCredit POST /api/orders/credit
+func (h *Handler) CreateCredit(c fiber.Ctx) error {
+	user, ok := currentuser.FromCtx(c)
+	if !ok {
+		return _package.SendError(c, errLoginRequired, "order")
+	}
+	var req CreateCredit
+	if err := c.Bind().Body(&req); err != nil {
+		return _package.SendBadBody(c, err)
+	}
+	order, err := h.service.CreateCredit(c.Context(), user, req)
+	if err != nil {
+		return _package.SendError(c, err, "order")
+	}
+	return _package.SendJSON(c, fiber.StatusCreated,
+		_package.SuccessResponse("Credit order created successfully", order))
+}
+
+// UpdateCreditTerms PATCH /api/orders/:id/credit
+func (h *Handler) UpdateCreditTerms(c fiber.Ctx) error {
+	user, ok := currentuser.FromCtx(c)
+	if !ok {
+		return _package.SendError(c, errLoginRequired, "order")
+	}
+	var req UpdateCreditTerms
+	if err := c.Bind().Body(&req); err != nil {
+		return _package.SendBadBody(c, err)
+	}
+	order, err := h.service.UpdateCreditTerms(c.Context(), user, c.Params("id"), req)
+	if err != nil {
+		return _package.SendError(c, err, "order")
+	}
+	return _package.SendJSON(c, fiber.StatusOK,
+		_package.SuccessResponse("Credit terms updated successfully", order))
+}
+
+// DeleteCredit DELETE /api/orders/:id
+func (h *Handler) DeleteCredit(c fiber.Ctx) error {
+	user, ok := currentuser.FromCtx(c)
+	if !ok {
+		return _package.SendError(c, errLoginRequired, "order")
+	}
+	if err := h.service.DeleteCredit(c.Context(), user, c.Params("id")); err != nil {
+		return _package.SendError(c, err, "order")
+	}
+	return _package.SendJSON(c, fiber.StatusOK,
+		_package.SuccessResponse("Credit order deleted successfully", nil))
 }
