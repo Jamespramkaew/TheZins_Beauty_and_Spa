@@ -1,8 +1,10 @@
 import { useState } from 'react'
 import { NavLink, useLocation } from 'react-router-dom'
 import {
+  LuCalendarClock,
   LuChevronDown,
   LuClipboardList,
+  LuDoorOpen,
   LuIdCard,
   LuLayoutGrid,
   LuLogOut,
@@ -25,6 +27,7 @@ const menuGroups = [
       { to: '/overview', label: 'Overview', icon: LuLayoutGrid },
       { to: '/orders', label: 'Orders', icon: LuClipboardList },
       { to: '/customers', label: 'Customers', icon: LuUsers },
+      { to: '/appointments', label: 'Appointments', icon: LuCalendarClock },
       { to: '/stocks', label: 'Stocks & Stock-Logs', icon: LuPackage, countKey: 'lowStock' },
       { to: '/courses', label: 'Courses', icon: LuSparkles },
     ],
@@ -33,6 +36,7 @@ const menuGroups = [
     label: 'ADVANCE',
     items: [
       { to: '/employees', label: 'Employee', icon: LuIdCard },
+      { to: '/rooms', label: 'Rooms', icon: LuDoorOpen, adminOnly: true },
       { to: '/branch-accounts', label: 'Branch Account', icon: LuStore, adminOnly: true },
     ],
   },

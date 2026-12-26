@@ -99,6 +99,38 @@ func SeedEmployees(db *gorm.DB) error {
 	return nil
 }
 
+// seedRoom = ห้องตัวอย่าง 1 ห้อง (ชื่อต้องไม่ซ้ำกันภายในสาขาเดียวกัน)
+type seedRoom struct {
+	branch string // รหัสสาขา เช่น "S1"
+	name   string
+}
+
+// สาขาละ 2-3 ห้อง ให้ลองจองคิวคนละห้องในเวลาเดียวกันได้ (S3 มีน้อยกว่า ไว้ลองตอนห้องเต็ม)
+var seedRooms = []seedRoom{
+	{"S1", "ห้อง 1"}, {"S1", "ห้อง 2"}, {"S1", "ห้อง 3"},
+	{"S2", "ห้อง 1"}, {"S2", "ห้อง 2"}, {"S2", "ห้อง 3"},
+	{"S3", "ห้อง 1"}, {"S3", "ห้อง 2"},
+}
+
+// SeedRooms สร้างห้องตัวอย่าง รันซ้ำได้ (มีชื่อนี้ในสาขานี้อยู่แล้วจะข้าม) ต้องรันหลัง SeedBranches
+func SeedRooms(db *gorm.DB) error {
+	branchByCode, err := loadBranchesByCode(db)
+	if err != nil {
+		return err
+	}
+	for _, r := range seedRooms {
+		branch, ok := branchByCode[r.branch]
+		if !ok {
+			return fmt.Errorf("seed room %q: branch %q not found", r.name, r.branch)
+		}
+		room := models.Room{BranchID: branch.ID, RoomName: r.name, IsActive: true}
+		if err := db.Where(models.Room{BranchID: branch.ID, RoomName: r.name}).FirstOrCreate(&room).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // SeedCourses สร้างคอร์สตัวอย่าง รันซ้ำได้ (มีชื่อคอร์สนี้อยู่แล้วจะข้าม)
 func SeedCourses(db *gorm.DB) error {
 	courses := []models.Course{

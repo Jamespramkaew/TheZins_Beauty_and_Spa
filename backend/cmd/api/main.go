@@ -179,6 +179,12 @@ func setupRoute(app *fiber.App, c *container.Container) {
 	// Register Service Usage Routes (คอร์สของลูกค้า + ประวัติการใช้)
 	c.ServiceUsageHandler.RegisterRoutes(api)
 
+	// Register Room Routes (GET ทุกบัญชี · เพิ่ม/แก้ admin เท่านั้น: ด่านอยู่ที่แต่ละเส้นทางใน handler)
+	c.RoomHandler.RegisterRoutes(api)
+
+	// Register Appointment Routes (คิวรายวัน · สาขาไหนดูได้ตัดสินที่ service)
+	c.AppointmentHandler.RegisterRoutes(api)
+
 	// 404 Handler
 	app.Use(func(c fiber.Ctx) error {
 		return _package.SendJSON(c, fiber.StatusNotFound,
