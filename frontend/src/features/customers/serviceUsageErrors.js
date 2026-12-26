@@ -15,8 +15,14 @@ const STAFF_RULES = [
   [/commission is required/, 'กรุณากรอกค่ามือ'],
 ]
 
+// No response at all (timeout / connection lost): the server may or may not have saved it
+export const isUnknownResult = (error) => !error?.response
+
+export const UNKNOWN_RESULT_MESSAGE = 'ไม่แน่ใจว่าบันทึกแล้วหรือยัง กด "ยืนยันซ้ำ" ได้ ระบบไม่ตัดซ้ำ'
+
 // Returns a list of lines (insufficient stock can name several items)
 export function mapRecordUsageError(error, staffNames = []) {
+  if (isUnknownResult(error)) return [UNKNOWN_RESULT_MESSAGE]
   const { status, detail } = readApiError(error)
 
   if (status === 403) return ['บัญชีนี้บันทึกการใช้คอร์สไม่ได้ — ต้องใช้บัญชีสาขา']

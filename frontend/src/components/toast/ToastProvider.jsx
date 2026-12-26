@@ -13,7 +13,9 @@ const AGE_TICK_MS = 30_000
 function trimToasts(list) {
   const next = [...list]
   while (next.length > MAX_TOASTS) {
-    const index = next.findIndex((toast) => toast.duration !== null)
+    // Look only at the older ones (the newest is last), so the toast just added is always shown;
+    // if every older one is sticky, drop the oldest
+    const index = next.slice(0, -1).findIndex((toast) => toast.duration !== null)
     next.splice(index === -1 ? 0 : index, 1)
   }
   return next

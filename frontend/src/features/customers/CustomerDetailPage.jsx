@@ -244,7 +244,11 @@ function CustomerDetailPage() {
       {usingCourse && (
         <UseCourseDialog
           course={usingCourse}
-          onClose={() => setUsingCourse(null)}
+          onClose={({ hadError }) => {
+            setUsingCourse(null)
+            // A failed or unanswered request may still have been saved: reload courses and history
+            if (hadError) setUsageRefresh((value) => value + 1)
+          }}
           onUsed={() => {
             setUsingCourse(null)
             setUsageRefresh((value) => value + 1)

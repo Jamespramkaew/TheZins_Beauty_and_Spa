@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { FiCheckCircle, FiRefreshCw } from 'react-icons/fi'
 import { employeeApi } from '../../../api/employeeApi'
 import { serviceUsageApi } from '../../../api/serviceUsageApi'
@@ -7,7 +7,7 @@ import { useQuery } from '../../../hooks/useQuery'
 import { useToast } from '../../../hooks/useToast'
 import { formatBaht, formatNumber } from '../../../utils/format'
 import { newRequestId } from '../../../utils/requestId'
-import { mapRecordUsageError } from '../serviceUsageErrors'
+import { isUnknownResult, mapRecordUsageError } from '../serviceUsageErrors'
 import { MAX_STAFF, apiSatang, fromSatang, previewCommissions, toSatang } from '../serviceUsageUtils'
 
 const MODES = [
@@ -32,6 +32,21 @@ function UseCourseDialog({ course, onClose, onUsed }) {
   const [note, setNote] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [errorLines, setErrorLines] = useState([])
+  // uncertain = the last request got no response (timeout / connection lost), so it may already be saved:
+  // the form locks and "ยืนยันซ้ำ" resends exactly sentPayload (same request_id → the backend records it once)
+  const [uncertain, setUncertain] = useState(false)
+  // hadError = at least one request failed; on close the page reloads courses and history to be sure
+  const [hadError, setHadError] = useState(false)
+  const sentPayload = useRef(null)
+  // A result can arrive after the dialog is gone (e.g. the user left the page): report it by toast instead
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+  const locked = submitting || uncertain
 
   const serviceComm = apiSatang(course.service_comm)
   const people = employees.data ?? []
@@ -50,42 +65,71 @@ function UseCourseDialog({ course, onClose, onUsed }) {
   const customValid = customSatang.every((value) => value !== null)
   const customTotal = customValid ? customSatang.reduce((sum, value) => sum + value, 0) : null
   const canSubmit =
-    !submitting && selected.length >= 1 && (mode !== 'custom' || (customValid && customTotal === serviceComm))
+    !submitting &&
+    (uncertain || (selected.length >= 1 && (mode !== 'custom' || (customValid && customTotal === serviceComm))))
+
+  const close = () => onClose({ hadError })
 
   const submit = async () => {
     if (submitting) return
+    // Resend the stored payload as is when the first result is unknown; never rebuild it from state
+    const payload = uncertain
+      ? sentPayload.current
+      : {
+          order_item_id: course.order_item_id,
+          request_id: requestId,
+          commission_mode: mode,
+          staff: selected.map((id, index) =>
+            mode === 'custom' ? { employee_id: id, commission: fromSatang(customSatang[index]) } : { employee_id: id },
+          ),
+          note: note.trim(),
+        }
+    sentPayload.current = payload
+    const staffNames = payload.staff.map((person) => nameOf(person.employee_id))
     setSubmitting(true)
     setErrorLines([])
+
+    let result
     try {
-      const response = await serviceUsageApi.recordUsage({
-        order_item_id: course.order_item_id,
-        request_id: requestId,
-        commission_mode: mode,
-        staff: selected.map((id, index) =>
-          mode === 'custom' ? { employee_id: id, commission: fromSatang(customSatang[index]) } : { employee_id: id },
-        ),
-        note: note.trim(),
-      })
-      const result = response.data
-      toast.success('บันทึกแล้ว', `${course.course_name} เหลือ ${formatNumber(result.remaining)} ครั้ง`)
-      if (result.warnings?.length > 0) {
-        // The visit is saved; this only asks staff to open a container
-        toast.warning(
-          'สาขานี้ยังไม่มีกระปุกที่เปิดอยู่',
-          `${result.warnings.map((warning) => warning.stock_name).join(', ')} — การใช้คอร์สบันทึกแล้ว`,
-          { action: { label: 'ไปเปิดกระปุก', to: '/stocks' }, duration: null },
-        )
-      }
-      onUsed(result)
+      const response = await serviceUsageApi.recordUsage(payload)
+      result = response.data
     } catch (error) {
-      setErrorLines(mapRecordUsageError(error, selected.map(nameOf)))
+      const lines = mapRecordUsageError(error, staffNames)
+      if (!mounted.current) {
+        // "ยืนยันซ้ำ" is gone with the dialog, so point to the history instead
+        if (isUnknownResult(error)) {
+          toast.error(
+            `ใช้คอร์ส “${course.course_name}” ยังไม่ทราบผล`,
+            'ไม่แน่ใจว่าบันทึกแล้วหรือยัง กรุณาเช็กในประวัติการใช้ก่อนกดใช้อีกครั้ง',
+          )
+        } else {
+          toast.error(`ใช้คอร์ส “${course.course_name}” ไม่สำเร็จ`, lines.join(' '))
+        }
+        return
+      }
+      setHadError(true)
+      // A response (400 and so on) means it was surely not saved, so the form unlocks again
+      setUncertain(isUnknownResult(error))
+      setErrorLines(lines)
       setSubmitting(false)
+      return
     }
+
+    toast.success('บันทึกแล้ว', `${course.course_name} เหลือ ${formatNumber(result.remaining)} ครั้ง`)
+    if (result.warnings?.length > 0) {
+      // The visit is saved; this only asks staff to open a container
+      toast.warning(
+        'สาขานี้ยังไม่มีกระปุกที่เปิดอยู่',
+        `${result.warnings.map((warning) => warning.stock_name).join(', ')} — การใช้คอร์สบันทึกแล้ว`,
+        { action: { label: 'ไปเปิดกระปุก', to: '/stocks' }, duration: null },
+      )
+    }
+    onUsed(result)
   }
 
   return (
     // Modal calls onClose on Esc / backdrop; ignore it while the request is in flight
-    <Modal onClose={submitting ? () => {} : onClose} labelledBy={titleId} fullScreenOnMobile className="max-w-[560px]">
+    <Modal onClose={submitting ? () => {} : close} labelledBy={titleId} fullScreenOnMobile className="max-w-[560px]">
       <div className="border-b border-line px-6 py-5">
         <h2 id={titleId} className="text-lg font-bold text-ink [overflow-wrap:anywhere]">
           ใช้คอร์ส “{course.course_name}”
@@ -100,7 +144,7 @@ function UseCourseDialog({ course, onClose, onUsed }) {
           <legend className="text-sm font-semibold text-ink">
             พนักงานที่ทำ <span className="font-normal text-muted">(1–{MAX_STAFF} คน · คนแรกเป็นผู้ตัดสต็อก)</span>
           </legend>
-          <EmployeePicker query={employees} selected={selected} onToggle={toggle} disabled={submitting} />
+          <EmployeePicker query={employees} selected={selected} onToggle={toggle} disabled={locked} />
         </fieldset>
 
         <fieldset>
@@ -119,7 +163,7 @@ function UseCourseDialog({ course, onClose, onUsed }) {
                   value={item.value}
                   checked={mode === item.value}
                   onChange={() => setMode(item.value)}
-                  disabled={submitting}
+                  disabled={locked}
                   className="size-4 accent-primary"
                 />
                 {item.label}
@@ -141,7 +185,7 @@ function UseCourseDialog({ course, onClose, onUsed }) {
                       aria-label={`ค่ามือของ ${nameOf(id)}`}
                       value={customAmounts[id] ?? ''}
                       onChange={(event) => setCustomAmounts((current) => ({ ...current, [id]: event.target.value }))}
-                      disabled={submitting}
+                      disabled={locked}
                       placeholder="0.00"
                       className={`h-9 w-28 rounded-control border px-2 text-right ${
                         customAmounts[id] && toSatang(customAmounts[id]) === null ? 'border-error-strong' : 'border-input'
@@ -174,7 +218,7 @@ function UseCourseDialog({ course, onClose, onUsed }) {
           <textarea
             value={note}
             onChange={(event) => setNote(event.target.value)}
-            disabled={submitting}
+            disabled={locked}
             rows={2}
             className="mt-2 w-full rounded-control border border-input px-3 py-2"
           />
@@ -192,7 +236,7 @@ function UseCourseDialog({ course, onClose, onUsed }) {
       <div className="flex flex-wrap justify-end gap-2.5 border-t border-line px-6 py-4">
         <button
           type="button"
-          onClick={onClose}
+          onClick={close}
           disabled={submitting}
           className="h-10 rounded-control border border-line-strong px-4 text-sm font-medium text-ink transition hover:bg-surface-2 disabled:opacity-60"
         >
@@ -205,7 +249,7 @@ function UseCourseDialog({ course, onClose, onUsed }) {
           className="flex h-10 items-center gap-2 rounded-control bg-primary px-4 text-sm font-semibold text-white transition hover:bg-[#4d1621] disabled:opacity-60"
         >
           <FiCheckCircle className="size-4" />
-          {submitting ? 'กำลังบันทึก…' : 'ยืนยันการใช้'}
+          {submitting ? 'กำลังบันทึก…' : uncertain ? 'ยืนยันซ้ำ' : 'ยืนยันการใช้'}
         </button>
       </div>
     </Modal>
