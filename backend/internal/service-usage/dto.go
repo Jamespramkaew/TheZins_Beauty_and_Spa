@@ -11,25 +11,28 @@ const (
 	ReasonExpired = "expired"
 	ReasonUsedUp  = "used_up"
 	ReasonUnpaid  = "unpaid"
+	// บิลถูกอัพเป็นวงเงินแล้ว (#61) → หยุดใช้ ดูบิลใหม่ที่ upgraded_to_order_id · เช็กก่อนข้ออื่น
+	ReasonUpgraded = "upgraded"
 )
 
 // CustomerCourse = คอร์ส 1 บรรทัดในบิลของลูกค้า พร้อมสถานะที่คำนวณสด
 type CustomerCourse struct {
-	OrderItemID   string          `json:"order_item_id"`
-	OrderID       string          `json:"order_id"`
-	OrderNo       string          `json:"order_no"`
-	OrderBranchID string          `json:"order_branch_id"`
-	OrderDate     time.Time       `json:"order_date"`
-	CourseID      *string         `json:"course_id"`
-	CourseName    string          `json:"course_name"`
-	TotalSession  int             `json:"total_session"`
-	Used          int             `json:"used"`
-	Remaining     int             `json:"remaining"`
-	ExpiresAt     *time.Time      `json:"expires_at"` // null = ไม่มีวันหมดอายุ
-	Expired       bool            `json:"expired"`
-	Outstanding   decimal.Decimal `json:"outstanding"` // ยอดค้างของทั้งบิล
-	Usable        bool            `json:"usable"`
-	Reason        string          `json:"reason"` // "" เมื่อ usable
+	OrderItemID       string          `json:"order_item_id"`
+	OrderID           string          `json:"order_id"`
+	OrderNo           string          `json:"order_no"`
+	OrderBranchID     string          `json:"order_branch_id"`
+	OrderDate         time.Time       `json:"order_date"`
+	CourseID          *string         `json:"course_id"`
+	CourseName        string          `json:"course_name"`
+	TotalSession      int             `json:"total_session"`
+	Used              int             `json:"used"`
+	Remaining         int             `json:"remaining"`
+	ExpiresAt         *time.Time      `json:"expires_at"` // null = ไม่มีวันหมดอายุ
+	Expired           bool            `json:"expired"`
+	Outstanding       decimal.Decimal `json:"outstanding"`          // ยอดค้างของทั้งบิล
+	UpgradedToOrderID *string         `json:"upgraded_to_order_id"` // บิลวงเงินที่อัพไป (null = ยังไม่อัพ)
+	Usable            bool            `json:"usable"`
+	Reason            string          `json:"reason"` // "" เมื่อ usable
 }
 
 // UsageStaff = พนักงานที่ทำบริการครั้งนั้น
@@ -69,6 +72,7 @@ const maxStaff = 5
 // RecordUsageRequest = body ของ POST /api/course-usages (branch_id มาจาก session เท่านั้น)
 type RecordUsageRequest struct {
 	OrderItemID    string             `json:"order_item_id"`
+	CourseID       *string            `json:"course_id"`  // ใช้เฉพาะรายการวงเงิน (credit): ใช้วงเงินกับคอร์สไหน
 	RequestID      string             `json:"request_id"` // client สร้างครั้งเดียวต่อการกดบันทึก กันส่งซ้ำ
 	CommissionMode string             `json:"commission_mode"`
 	Staff          []RecordStaffInput `json:"staff"`
@@ -88,10 +92,11 @@ type StaffCommission struct {
 
 // UsageResult = ผลการบันทึก (ส่งซ้ำรหัสเดิมได้หน้าตาเดียวกัน replayed = true)
 type UsageResult struct {
-	UsageID     string             `json:"usage_id"`
-	OrderItemID string             `json:"order_item_id"`
-	Remaining   int                `json:"remaining"`
-	Staff       []StaffCommission  `json:"staff"`
-	Warnings    []ContainerWarning `json:"warnings"`
-	Replayed    bool               `json:"replayed"`
+	UsageID         string             `json:"usage_id"`
+	OrderItemID     string             `json:"order_item_id"`
+	Remaining       int                `json:"remaining"`
+	CreditAvailable *decimal.Decimal   `json:"credit_available,omitempty"` // วงเงิน: ใช้ได้อีกหลังบันทึก
+	Staff           []StaffCommission  `json:"staff"`
+	Warnings        []ContainerWarning `json:"warnings"`
+	Replayed        bool               `json:"replayed"`
 }

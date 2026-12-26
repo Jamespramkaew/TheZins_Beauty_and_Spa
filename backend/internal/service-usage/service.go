@@ -71,23 +71,26 @@ func (s *service) ListCustomerCourses(ctx context.Context, customerID string) ([
 // buildCourse คิดสถานะจากแถวดิบ today = "YYYY-MM-DD" ตามเวลาไทย
 func buildCourse(r courseRow, today string) CustomerCourse {
 	c := CustomerCourse{
-		OrderItemID:   r.OrderItemID,
-		OrderID:       r.OrderID,
-		OrderNo:       r.OrderNo,
-		OrderBranchID: r.OrderBranchID,
-		OrderDate:     r.OrderDate,
-		CourseID:      r.CourseID,
-		CourseName:    r.CourseName,
-		TotalSession:  r.TotalSession,
-		Used:          r.Used,
-		Remaining:     r.TotalSession - r.Used,
-		ExpiresAt:     r.ExpiresAt,
-		Outstanding:   r.Outstanding,
+		OrderItemID:       r.OrderItemID,
+		OrderID:           r.OrderID,
+		OrderNo:           r.OrderNo,
+		OrderBranchID:     r.OrderBranchID,
+		OrderDate:         r.OrderDate,
+		CourseID:          r.CourseID,
+		CourseName:        r.CourseName,
+		TotalSession:      r.TotalSession,
+		Used:              r.Used,
+		Remaining:         r.TotalSession - r.Used,
+		ExpiresAt:         r.ExpiresAt,
+		Outstanding:       r.Outstanding,
+		UpgradedToOrderID: r.UpgradedTo,
 	}
 	// expires_at เป็น DATE ไม่มีเวลา: เทียบเป็นวันที่ วันที่ expires_at เองยังใช้ได้
 	c.Expired = r.ExpiresAt != nil && r.ExpiresAt.Format(time.DateOnly) < today
 
 	switch {
+	case r.UpgradedTo != nil:
+		c.Reason = ReasonUpgraded
 	case c.Expired:
 		c.Reason = ReasonExpired
 	case c.Remaining <= 0:

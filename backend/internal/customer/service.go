@@ -27,11 +27,11 @@ const (
 	maxNoteLen     = 1000 // ใช้กับ chronic_disease และ note
 )
 
-// validTiers = ระดับลูกค้าที่รับ ต้องตรงกับ CHECK ใน models/master.go + extra.sql
+// validTiers = ระดับลูกค้าที่รับ ต้องตรงกับ CHECK ใน models/master.go + migration 00004_remove_credit_tier.sql
 // และ TIERS ใน frontend/src/features/customers/customerUtils.js
-var validTiers = map[string]bool{"general": true, "vip": true, "credit": true}
+var validTiers = map[string]bool{"general": true, "vip": true}
 
-const tierRule = "tier must be general, vip or credit"
+const tierRule = "tier must be general or vip"
 
 // NewCustomerDays = ลูกค้าที่เพิ่มเข้าระบบไม่เกินกี่วัน (นับ 24 ชม. ต่อวันจาก created_at) ถือเป็นลูกค้าใหม่
 // ต้องตรงกับ NEW_CUSTOMER_DAYS ใน frontend/src/features/customers/customerUtils.js (ป้าย "ลูกค้าใหม่")

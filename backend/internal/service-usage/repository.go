@@ -21,6 +21,7 @@ type courseRow struct {
 	Used          int
 	ExpiresAt     *time.Time
 	Outstanding   decimal.Decimal
+	UpgradedTo    *string
 }
 
 type usageRow struct {
@@ -80,7 +81,7 @@ used AS (
     GROUP BY su.order_item_id
 ),
 totals AS (
-    SELECT order_id, SUM(qty * unit_price - discount) AS total
+    SELECT order_id, SUM(qty * unit_price - discount - carry_over) AS total
     FROM order_items
     WHERE order_id IN (SELECT id FROM cust_orders)
     GROUP BY order_id
@@ -101,7 +102,8 @@ SELECT oi.id AS order_item_id,
        COALESCE(oi.total_session, 0) AS total_session,
        COALESCE(u.used, 0) AS used,
        oi.expires_at,
-       COALESCE(t.total, 0) - COALESCE(p.paid, 0) AS outstanding
+       COALESCE(t.total, 0) - COALESCE(p.paid, 0) AS outstanding,
+       (SELECT x.order_id FROM order_items x WHERE x.upgraded_from_order_id = o.id LIMIT 1) AS upgraded_to
 FROM order_items oi
 JOIN orders o ON o.id = oi.order_id
 LEFT JOIN courses c ON c.id = oi.course_id

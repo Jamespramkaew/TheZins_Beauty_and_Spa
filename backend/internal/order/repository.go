@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"backend/internal/credit"
 	"backend/internal/models"
 	"backend/package"
 
@@ -27,6 +28,12 @@ type Repository interface {
 	List(ctx context.Context, f ListFilter) ([]OrderRow, int64, error)
 	GetByID(ctx context.Context, id string) (*models.Order, []models.OrderItem, []models.Payment, error)
 	AddPayment(ctx context.Context, orderID string, payment *models.Payment) error
+
+	// วงเงิน (#61 · credit_repository.go)
+	CreateCredit(ctx context.Context, yymm string, p *creditPlan) error
+	UpdateCreditTerms(ctx context.Context, branchID, orderID string, t credit.Terms) error
+	DeleteCredit(ctx context.Context, branchID, orderID string) error
+	CreditExtras(ctx context.Context, orderID string, items []models.OrderItem, payments decimal.Decimal) (*OrderRef, *CreditInfo, error)
 }
 
 type repository struct {
@@ -137,30 +144,12 @@ func (r *repository) Create(ctx context.Context, yymm, employeeID string, order 
 		return fmt.Errorf("order create: got %d seller lists for %d items", len(sellerIDs), len(items))
 	}
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// 1) ล็อกแถวสาขา (SELECT ... FOR NO KEY UPDATE)
-		// คนอื่นที่ออกบิลสาขาเดียวกันพร้อมกันต้องรอจนเรา commit เลขจึงไม่ซ้ำ
-		// ห้ามใช้ FOR UPDATE: จะกันคนที่ลง stock_logs ของสาขานี้ด้วย (ติดตอนเช็ก foreign key)
-		// ถ้าคนนั้นถือล็อกสินค้าที่บิลนี้รออยู่ ก็จะรอกันเองจน deadlock
-		var branch models.Branch
-		if err := tx.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).First(&branch, "id = ?", order.BranchID).Error; err != nil {
+		// 1–2) ล็อกสาขาแล้วออกเลขบิล (ดู nextOrderNo)
+		no, err := nextOrderNo(tx, order.BranchID, yymm)
+		if err != nil {
 			return err
 		}
-
-		// 2) หาเลขล่าสุดของสาขานี้ในเดือนนี้ แล้ว +1
-		prefix := fmt.Sprintf("%s-%s-", branch.Code, yymm)
-		var last models.Order
-		err := tx.Where("order_no LIKE ?", prefix+"%").Order("order_no DESC").First(&last).Error
-		next := 1
-		if err == nil {
-			n, convErr := strconv.Atoi(strings.TrimPrefix(last.OrderNo, prefix))
-			if convErr != nil {
-				return convErr
-			}
-			next = n + 1
-		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
-		order.OrderNo = fmt.Sprintf("%s%04d", prefix, next)
+		order.OrderNo = no
 
 		// 3) บันทึกบิล (ได้ order.ID กลับมา)
 		if err := tx.Create(order).Error; err != nil {
@@ -212,6 +201,31 @@ func (r *repository) Create(ctx context.Context, yymm, employeeID string, order 
 
 		return nil // return nil = commit
 	})
+}
+
+// nextOrderNo ล็อกแถวสาขา (SELECT ... FOR NO KEY UPDATE) แล้วคืนเลขบิลถัดไปของสาขาในเดือนนี้
+// คนอื่นที่ออกบิลสาขาเดียวกันพร้อมกันต้องรอจนเรา commit เลขจึงไม่ซ้ำ
+// ห้ามใช้ FOR UPDATE: จะกันคนที่ลง stock_logs ของสาขานี้ด้วย (ติดตอนเช็ก foreign key)
+// ถ้าคนนั้นถือล็อกสินค้าที่บิลนี้รออยู่ ก็จะรอกันเองจน deadlock
+func nextOrderNo(tx *gorm.DB, branchID, yymm string) (string, error) {
+	var branch models.Branch
+	if err := tx.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).First(&branch, "id = ?", branchID).Error; err != nil {
+		return "", err
+	}
+	prefix := fmt.Sprintf("%s-%s-", branch.Code, yymm)
+	var last models.Order
+	err := tx.Where("order_no LIKE ?", prefix+"%").Order("order_no DESC").First(&last).Error
+	next := 1
+	if err == nil {
+		n, convErr := strconv.Atoi(strings.TrimPrefix(last.OrderNo, prefix))
+		if convErr != nil {
+			return "", convErr
+		}
+		next = n + 1
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", err
+	}
+	return fmt.Sprintf("%s%04d", prefix, next), nil
 }
 
 // deductSoldStock ลง stock_logs ชนิด sale 1 แถวต่อรายการสินค้า 1 บรรทัด
@@ -277,7 +291,7 @@ func deductSoldStock(tx *gorm.DB, branchID, employeeID string, items []models.Or
 // คืนจำนวนบิลที่ตรงเงื่อนไขทั้งหมด (total) ไว้ทำ meta
 func (r *repository) List(ctx context.Context, f ListFilter) ([]OrderRow, int64, error) {
 	itemTotals := r.db.Model(&models.OrderItem{}).
-		Select("order_id, SUM(qty * unit_price - discount) AS total").Group("order_id")
+		Select("order_id, SUM(qty * unit_price - discount - carry_over) AS total").Group("order_id")
 	paidTotals := r.db.Model(&models.Payment{}).
 		Select("order_id, SUM(amount) AS paid").Group("order_id")
 
@@ -370,9 +384,16 @@ func (r *repository) AddPayment(ctx context.Context, orderID string, payment *mo
 			return err
 		}
 
+		// บิลที่อัพเป็นวงเงินแล้วหยุดทุกอย่าง (รวมการจ่าย) · เช็กใต้ล็อกบิล อัพพร้อมกันจึงแทรกไม่ได้
+		if up, err := upgradedTo(tx, orderID); err != nil {
+			return err
+		} else if up != nil {
+			return invalid("order was upgraded to %s", up.OrderNo)
+		}
+
 		var total, paid decimal.Decimal
 		if err := tx.Model(&models.OrderItem{}).Where("order_id = ?", orderID).
-			Select("COALESCE(SUM(qty * unit_price - discount), 0)").Scan(&total).Error; err != nil {
+			Select("COALESCE(SUM(qty * unit_price - discount - carry_over), 0)").Scan(&total).Error; err != nil {
 			return err
 		}
 		if err := tx.Model(&models.Payment{}).Where("order_id = ?", orderID).

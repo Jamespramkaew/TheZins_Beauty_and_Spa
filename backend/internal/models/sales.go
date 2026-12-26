@@ -42,6 +42,32 @@ type OrderItem struct {
 	CreditAmount decimal.NullDecimal `gorm:"type:numeric(12,2)" json:"credit_amount"` // วงเงินที่ได้
 	ExpiresAt    *time.Time          `gorm:"type:date" json:"expires_at"`
 	Sellers      []OrderItemSeller   `gorm:"foreignKey:OrderItemID" json:"sellers,omitempty"` // คนขาย (relation ไม่ใช่คอลัมน์)
+
+	// วงเงิน (item_type = credit เท่านั้น · ดู migration 00005): unit_price = ยอดตั้งต้น · credit_amount = วงเงิน
+	DepositMin          decimal.NullDecimal `gorm:"type:numeric(12,2)" json:"deposit_min"`                   // มัดจำขั้นต่ำ (ยอดจ่ายรวม)
+	CarryOver           decimal.Decimal     `gorm:"type:numeric(12,2);not null;default:0" json:"carry_over"` // ยกมาจากบิลคอร์สเดิม (ไม่ใช่ payments)
+	UpgradedFromOrderID *string             `gorm:"type:uuid" json:"upgraded_from_order_id"`                 // บิลคอร์สเดิมที่อัพมา
+}
+
+// CreditAllowedCourse = คอร์สที่วงเงินก้อนหนึ่งใช้ได้
+type CreditAllowedCourse struct {
+	OrderItemID string  `gorm:"type:uuid;primaryKey" json:"order_item_id"`
+	CourseID    string  `gorm:"type:uuid;primaryKey" json:"course_id"`
+	Course      *Course `gorm:"foreignKey:CourseID" json:"course,omitempty"`
+}
+
+// CreditTermChange = ประวัติการแก้เงื่อนไขวงเงิน (เก็บสาขา ไม่เก็บพนักงาน)
+type CreditTermChange struct {
+	ID              string          `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	OrderItemID     string          `gorm:"type:uuid;not null" json:"order_item_id"`
+	BranchID        string          `gorm:"type:uuid;not null" json:"branch_id"`
+	ChangedAt       time.Time       `gorm:"not null;autoCreateTime" json:"changed_at"`
+	OldDepositMin   decimal.Decimal `gorm:"type:numeric(12,2);not null" json:"old_deposit_min"`
+	NewDepositMin   decimal.Decimal `gorm:"type:numeric(12,2);not null" json:"new_deposit_min"`
+	OldPackagePrice decimal.Decimal `gorm:"type:numeric(12,2);not null" json:"old_package_price"`
+	NewPackagePrice decimal.Decimal `gorm:"type:numeric(12,2);not null" json:"new_package_price"`
+	OldCreditAmount decimal.Decimal `gorm:"type:numeric(12,2);not null" json:"old_credit_amount"`
+	NewCreditAmount decimal.Decimal `gorm:"type:numeric(12,2);not null" json:"new_credit_amount"`
 }
 
 func (OrderItem) TableName() string { return "order_items" }

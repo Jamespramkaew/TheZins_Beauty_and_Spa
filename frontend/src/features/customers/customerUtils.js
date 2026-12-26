@@ -8,14 +8,12 @@ export const CUSTOMER_FILTERS = [
   { value: '', label: 'ทุกระดับ', params: {} },
   { value: 'vip', label: 'VIP', params: { tier: 'vip' } },
   { value: 'general', label: 'ทั่วไป', params: { tier: 'general' } },
-  { value: 'credit', label: 'วงเงิน', params: { tier: 'credit' } },
   { value: 'new', label: 'ลูกค้าใหม่', params: { joined: 'new' } },
 ]
 
 export const TIERS = {
   vip: { label: 'VIP', className: 'bg-gold/50 text-gold-ink', avatarClassName: 'bg-gold/30 text-gold-ink' },
   general: { label: 'ทั่วไป', className: 'bg-surface-2 text-muted', avatarClassName: 'bg-surface-2 text-muted' },
-  credit: { label: '$ วงเงิน', className: 'bg-chart/80 text-white', avatarClassName: 'bg-chart/80 text-white' },
 }
 
 // Every tier the backend accepts (validTiers in backend/internal/customer/service.go), in display order

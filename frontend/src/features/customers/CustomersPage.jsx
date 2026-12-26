@@ -35,13 +35,11 @@ function CustomersPage() {
   const allCount = useCustomerTotal({ q }, countsKey)
   const vipCount = useCustomerTotal({ q, tier: 'vip' }, countsKey)
   const generalCount = useCustomerTotal({ q, tier: 'general' }, countsKey)
-  const creditCount = useCustomerTotal({ q, tier: 'credit' }, countsKey)
   const newCount = useCustomerTotal({ q, joined: 'new' }, countsKey)
   const counts = {
     '': allCount,
     vip: vipCount,
     general: generalCount,
-    credit: creditCount,
     new: newCount,
   }
 
