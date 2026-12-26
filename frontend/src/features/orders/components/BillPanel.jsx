@@ -1,4 +1,5 @@
 import { FiMinus, FiPlus, FiX } from 'react-icons/fi'
+import EmployeeSelect from '../../../components/EmployeeSelect'
 import { formatBaht, formatNumber } from '../../../utils/format'
 import TierBadge from '../../customers/components/TierBadge'
 import { MONEY_PATTERN, PAYMENT_METHODS, SOURCES } from '../orderUtils'
@@ -246,42 +247,31 @@ const sellerSelectClass =
 // after the 1st is chosen and never lists the 1st person, so the same person can't be picked twice.
 function SellerSelects({ line, employees, employeeStatus, onChange }) {
   const [first, second] = line.sellers
-  const placeholder = employeeStatus === 'loading' ? 'กำลังโหลด…' : employees.length ? 'คนขาย' : 'ไม่มีพนักงานในสาขานี้'
   return (
     <div className="mt-2 grid grid-cols-2 gap-2">
-      <select
+      <EmployeeSelect
         aria-label={`คนขายคนที่ 1 ของ ${line.name}`}
+        employees={employees}
+        status={employeeStatus}
+        placeholder="คนขาย"
         value={first}
-        disabled={employeeStatus !== 'ready'}
         onChange={(event) => {
           const next = event.target.value
           onChange(line.key, [next, next && second !== next ? second : ''])
         }}
         className={sellerSelectClass}
-      >
-        <option value="">{placeholder}</option>
-        {employees.map((employee) => (
-          <option key={employee.id} value={employee.id}>
-            {employee.name}
-          </option>
-        ))}
-      </select>
-      <select
+      />
+      <EmployeeSelect
         aria-label={`คนขายคนที่ 2 ของ ${line.name}`}
+        employees={employees}
+        status={employeeStatus}
+        excludeIds={[first]}
+        placeholder="คนขายคนที่ 2 (ถ้ามี)"
         value={second}
-        disabled={employeeStatus !== 'ready' || !first}
+        disabled={!first}
         onChange={(event) => onChange(line.key, [first, event.target.value])}
         className={sellerSelectClass}
-      >
-        <option value="">คนขายคนที่ 2 (ถ้ามี)</option>
-        {employees
-          .filter((employee) => employee.id !== first)
-          .map((employee) => (
-            <option key={employee.id} value={employee.id}>
-              {employee.name}
-            </option>
-          ))}
-      </select>
+      />
     </div>
   )
 }

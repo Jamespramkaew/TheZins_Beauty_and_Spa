@@ -1,11 +1,11 @@
 import { createBrowserRouter } from 'react-router-dom'
 import DashboardLayout from '../layouts/DashboardLayout'
-import ComingSoonPage from '../pages/ComingSoonPage'
 import NotFoundPage from '../pages/NotFoundPage'
 import OverviewPage from '../features/overview/OverviewPage'
 import CoursesPage from '../features/courses/CoursesPage'
 import CustomerDetailPage from '../features/customers/CustomerDetailPage'
 import CustomersPage from '../features/customers/CustomersPage'
+import EmployeesPage from '../features/employees/EmployeesPage'
 import OrderDetailPage from '../features/orders/OrderDetailPage'
 import OrdersPage from '../features/orders/OrdersPage'
 import SellPage from '../features/orders/SellPage'
@@ -39,7 +39,7 @@ export const router = createBrowserRouter([
       { path: 'customers/:id', element: <CustomerDetailPage />, handle: { title: 'Customers' } },
       { path: 'stocks', element: <StocksPage />, handle: { title: 'Stocks & Stock-Logs' } },
       { path: 'courses', element: <CoursesPage />, handle: { title: 'Courses' } },
-      { path: 'employees', element: <ComingSoonPage />, handle: { title: 'Employee' } },
+      { path: 'employees', element: <EmployeesPage />, handle: { title: 'Employee' } },
       {
         // Admin only: a branch account typing the URL is sent back to /overview
         path: 'branch-accounts',

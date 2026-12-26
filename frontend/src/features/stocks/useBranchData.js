@@ -1,18 +1,11 @@
 import { useMemo } from 'react'
-import { employeeApi } from '../../api/employeeApi'
 import { stockLogApi } from '../../api/stockLogApi'
 import { fetchAllPages } from './stockUtils'
-import { useQuery } from '../../hooks/useQuery'
+import { queryStatus, useQuery } from '../../hooks/useQuery'
 
 const fetchBranchQuantities = (params) => fetchAllPages(stockLogApi.getQuantities, params)
 
-const statusOf = (query) => (query.error ? 'error' : query.loaded && !query.loading ? 'ready' : 'loading')
-
-// Active employees of one branch. Branch accounts can't pick: the backend always answers with their own branch.
-export function useEmployees(branchId, isAdmin) {
-  const query = useQuery(employeeApi.getAll, isAdmin ? { branch_id: branchId } : {}, { enabled: Boolean(branchId) })
-  return { employees: branchId ? (query.data ?? []) : [], status: branchId ? statusOf(query) : 'idle' }
-}
+// (useEmployees moved to hooks/useEmployees.js — every page uses it with <EmployeeSelect>)
 
 // On-hand quantity of every product at one branch, keyed by stock id.
 // Branch accounts may only read their own branch, so pass enabled=false for any other branch.
@@ -22,7 +15,7 @@ export function useBranchQuantities(branchId, isAdmin, { enabled = true, refresh
     refreshKey,
   })
   const byStock = useMemo(() => new Map((query.data ?? []).map((row) => [row.stock_id, row])), [query.data])
-  return { byStock, status: statusOf(query) }
+  return { byStock, status: queryStatus(query) }
 }
 
 // Picker options: non-deleted products (GET /stocks), active ones only — but keep a preselected inactive one
