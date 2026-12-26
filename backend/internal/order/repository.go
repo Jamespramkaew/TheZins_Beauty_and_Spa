@@ -272,21 +272,118 @@ func deductSoldStock(tx *gorm.DB, branchID, employeeID string, items []models.Or
 	return tx.Create(&logs).Error
 }
 
-// List รายการบิลตามเงื่อนไขทีละหน้า เรียงจากวันขายล่าสุด
-// ยอดรวมและยอดจ่ายรวมด้วย SQL (SUM) จึงกรองตามสถานะได้ในคำสั่งเดียว
+// List รายการบิลตามเงื่อนไขทีละหน้า เรียงจากวันขายล่าสุด พร้อมยอดรวม/ยอดจ่ายของแต่ละบิล
 // คืนจำนวนบิลที่ตรงเงื่อนไขทั้งหมด (total) ไว้ทำ meta
+// ต้องกรองก่อนรวมยอด (#54): ถ้ารวมยอด order_items / payments ของทุกบิลในระบบก่อน
+// แล้วค่อยกรอง จะช้าขึ้นตามจำนวนบิลทั้งระบบ ไม่ใช่ตามจำนวนบิลที่หน้านี้ต้องใช้
+// มี 3 แบบ ผลเหมือนกันทุกแบบ ต่างกันแค่ลำดับการทำงาน:
+//   - ไม่มี status: นับ/ตัดหน้าที่ orders ก่อน แล้วรวมยอดเฉพาะ 20 แถวของหน้านั้น
+//   - มี status + ตัวกรองอื่น: รวมยอดเฉพาะบิลที่ผ่านตัวกรอง แล้วค่อยกรอง status
+//   - มี status อย่างเดียว: ต้องรู้ยอดทุกบิลอยู่แล้ว ใช้แบบรวมทั้งหมดก่อน (วัดแล้วเร็วกว่า 186 vs 287 ms)
 func (r *repository) List(ctx context.Context, f ListFilter) ([]OrderRow, int64, error) {
+	if f.Status == nil {
+		return r.listWithoutStatus(ctx, f)
+	}
+
 	itemTotals := r.db.Model(&models.OrderItem{}).
 		Select("order_id, SUM(qty * unit_price - discount) AS total").Group("order_id")
 	paidTotals := r.db.Model(&models.Payment{}).
 		Select("order_id, SUM(amount) AS paid").Group("order_id")
+	if hasOrderFilter(f) {
+		ids := applyOrderFilter(r.db.Table("orders AS o").Select("o.id"), f)
+		itemTotals = itemTotals.Where("order_id IN (?)", ids)
+		paidTotals = paidTotals.Where("order_id IN (?)", ids)
+	}
 
-	q := r.db.WithContext(ctx).Table("orders AS o").
+	q := applyOrderFilter(r.db.WithContext(ctx).Table("orders AS o").
 		Joins("JOIN branches AS b ON b.id = o.branch_id").
 		Joins("JOIN customers AS c ON c.id = o.customer_id").
 		Joins("JOIN (?) AS t ON t.order_id = o.id", itemTotals).
-		Joins("LEFT JOIN (?) AS p ON p.order_id = o.id", paidTotals)
+		Joins("LEFT JOIN (?) AS p ON p.order_id = o.id", paidTotals), f)
 
+	// เงื่อนไขต้องตรงกับ statusOf ใน service
+	switch *f.Status {
+	case "paid":
+		q = q.Where("COALESCE(p.paid, 0) >= t.total")
+	case "partial":
+		q = q.Where("COALESCE(p.paid, 0) > 0 AND COALESCE(p.paid, 0) < t.total")
+	case "unpaid":
+		q = q.Where("COALESCE(p.paid, 0) = 0 AND t.total > 0")
+	}
+
+	// Session ทำให้ใช้ query เดียวกันซ้ำได้ทั้งตอน Count และ Scan
+	q = q.Session(&gorm.Session{})
+
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+
+	rows := []OrderRow{}
+	err := q.Select(listColumns).
+		Order(listOrder).
+		Limit(f.PageSize).
+		Offset((f.Page - 1) * f.PageSize).
+		Scan(&rows).Error
+	if err != nil {
+		return nil, 0, err
+	}
+	return rows, total, nil
+}
+
+// listColumns / listOrder ใช้ร่วมกันทุกแบบของ List
+// order_no ไม่ซ้ำกัน จึงเป็นตัวตัดสินเมื่อ order_date เท่ากัน (ข้ามหน้าแล้วแถวไม่ซ้ำ ไม่หาย)
+const (
+	listColumns = "o.*, b.code AS branch_code, c.hn_no AS customer_hn_no, " +
+		"TRIM(CONCAT(c.fname, ' ', c.lname)) AS customer_name, t.total, COALESCE(p.paid, 0) AS paid"
+	listOrder = "o.order_date DESC, o.order_no DESC"
+	// แบบเดิม JOIN ยอดรายการ (inner join) บิลที่ไม่มีรายการจึงไม่อยู่ในผล ต้องคงไว้ให้เหมือนเดิม
+	hasItems = "EXISTS (SELECT 1 FROM order_items i WHERE i.order_id = o.id)"
+)
+
+// listWithoutStatus ไม่มี status จึงไม่ต้องรู้ยอดก่อนกรอง:
+// นับจาก orders ตรง ๆ และตัดหน้าที่ orders ก่อน แล้วรวมยอดเฉพาะแถวของหน้านั้น
+func (r *repository) listWithoutStatus(ctx context.Context, f ListFilter) ([]OrderRow, int64, error) {
+	db := r.db.WithContext(ctx)
+
+	var total int64
+	err := applyOrderFilter(db.Table("orders AS o").
+		Joins("JOIN branches AS b ON b.id = o.branch_id").
+		Joins("JOIN customers AS c ON c.id = o.customer_id"), f).
+		Where(hasItems).
+		Count(&total).Error
+	if err != nil {
+		return nil, 0, err
+	}
+
+	page := applyOrderFilter(r.db.Table("orders AS o").Select("o.*"), f).
+		Where(hasItems).
+		Order(listOrder).
+		Limit(f.PageSize).
+		Offset((f.Page - 1) * f.PageSize)
+
+	rows := []OrderRow{}
+	err = db.Table("(?) AS o", page).
+		Joins("JOIN branches AS b ON b.id = o.branch_id").
+		Joins("JOIN customers AS c ON c.id = o.customer_id").
+		Joins("JOIN LATERAL (SELECT SUM(qty * unit_price - discount) AS total FROM order_items WHERE order_id = o.id) AS t ON true").
+		Joins("LEFT JOIN LATERAL (SELECT SUM(amount) AS paid FROM payments WHERE order_id = o.id) AS p ON true").
+		Select(listColumns).
+		Order(listOrder).
+		Scan(&rows).Error
+	if err != nil {
+		return nil, 0, err
+	}
+	return rows, total, nil
+}
+
+// hasOrderFilter มีตัวกรองที่อยู่บนตาราง orders เองหรือไม่ (ไม่นับ status)
+func hasOrderFilter(f ListFilter) bool {
+	return f.BranchID != nil || f.CustomerID != nil || f.From != nil || f.To != nil
+}
+
+// applyOrderFilter ใส่ตัวกรองของ orders (alias o) ลงใน q
+func applyOrderFilter(q *gorm.DB, f ListFilter) *gorm.DB {
 	if f.BranchID != nil {
 		q = q.Where("o.branch_id = ?", *f.BranchID)
 	}
@@ -299,39 +396,7 @@ func (r *repository) List(ctx context.Context, f ListFilter) ([]OrderRow, int64,
 	if f.To != nil {
 		q = q.Where("o.order_date <= ?", *f.To)
 	}
-	if f.Status != nil {
-		// เงื่อนไขต้องตรงกับ statusOf ใน service
-		switch *f.Status {
-		case "paid":
-			q = q.Where("COALESCE(p.paid, 0) >= t.total")
-		case "partial":
-			q = q.Where("COALESCE(p.paid, 0) > 0 AND COALESCE(p.paid, 0) < t.total")
-		case "unpaid":
-			q = q.Where("COALESCE(p.paid, 0) = 0 AND t.total > 0")
-		}
-	}
-
-	// Session ทำให้ใช้ query เดียวกันซ้ำได้ทั้งตอน Count และ Scan
-	q = q.Session(&gorm.Session{})
-
-	var total int64
-	if err := q.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-
-	// order_no ไม่ซ้ำกัน จึงเป็นตัวตัดสินเมื่อ order_date เท่ากัน (ข้ามหน้าแล้วแถวไม่ซ้ำ ไม่หาย)
-	rows := []OrderRow{}
-	err := q.
-		Select("o.*, b.code AS branch_code, c.hn_no AS customer_hn_no, " +
-			"TRIM(CONCAT(c.fname, ' ', c.lname)) AS customer_name, t.total, COALESCE(p.paid, 0) AS paid").
-		Order("o.order_date DESC, o.order_no DESC").
-		Limit(f.PageSize).
-		Offset((f.Page - 1) * f.PageSize).
-		Scan(&rows).Error
-	if err != nil {
-		return nil, 0, err
-	}
-	return rows, total, nil
+	return q
 }
 
 // GetByID บิล 1 ใบ พร้อมลูกค้า สาขา รายการ (เรียงตาม line_no พร้อมชื่อคอร์ส/สินค้า) และการจ่าย (เรียงตามเวลา)
