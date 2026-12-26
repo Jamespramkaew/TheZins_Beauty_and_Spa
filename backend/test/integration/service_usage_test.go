@@ -69,6 +69,7 @@ func TestServiceUsage_CustomerCoursesStatus(t *testing.T) {
 	b1, b2 := mkBranch(t, tx), mkBranch(t, tx)
 	customer := mkCustomer(t, tx)
 	course := mkCourse(t, tx, uniqueName("itest-course"))
+	require.NoError(t, tx.Model(&course).Update("service_comm", "125.50").Error)
 	future, past := bangkokDay(30), bangkokDay(-1)
 
 	usable := mkCourseLine(t, tx, customer.ID, b1.ID, course.ID, bangkokDay(-10), 5, &future, 1000)
@@ -88,6 +89,7 @@ func TestServiceUsage_CustomerCoursesStatus(t *testing.T) {
 	assert.Equal(t, 5, by[usable.ID].Remaining)
 	assert.True(t, by[usable.ID].Outstanding.IsZero())
 	assert.Equal(t, course.Name, by[usable.ID].CourseName)
+	assert.True(t, by[usable.ID].ServiceComm.Equal(decimal.RequireFromString("125.50")), "service_comm ต้องเป็นค่าของคอร์ส got %s", by[usable.ID].ServiceComm)
 
 	assert.Equal(t, "expired", by[expired.ID].Reason)
 	assert.True(t, by[expired.ID].Expired)

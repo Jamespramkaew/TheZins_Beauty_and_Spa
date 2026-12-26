@@ -78,6 +78,7 @@ func buildCourse(r courseRow, today string) CustomerCourse {
 		OrderDate:     r.OrderDate,
 		CourseID:      r.CourseID,
 		CourseName:    r.CourseName,
+		ServiceComm:   r.ServiceComm,
 		TotalSession:  r.TotalSession,
 		Used:          r.Used,
 		Remaining:     r.TotalSession - r.Used,

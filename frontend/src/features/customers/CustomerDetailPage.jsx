@@ -3,38 +3,51 @@ import { FiArrowLeft, FiEdit2, FiPhone, FiRefreshCw, FiShoppingBag, FiStar } fro
 import { Link, useParams } from 'react-router-dom'
 import { customerApi } from '../../api/customerApi'
 import { orderApi } from '../../api/orderApi'
+import { serviceUsageApi } from '../../api/serviceUsageApi'
 import { useAuth } from '../../hooks/useAuth'
 import { useQuery } from '../../hooks/useQuery'
 import { readApiError } from '../../utils/apiError'
 import { formatDate, formatDateOnly } from '../../utils/date'
 import { formatNumber } from '../../utils/format'
 import ChangeTierDialog from './components/ChangeTierDialog'
+import CourseList from './components/CourseList'
 import CustomerFormModal from './components/CustomerFormModal'
 import NewCustomerBadge from './components/NewCustomerBadge'
 import OrderHistory from './components/OrderHistory'
 import TierBadge from './components/TierBadge'
 import TierHistory from './components/TierHistory'
+import UsageHistory from './components/UsageHistory'
+import UseCourseDialog from './components/UseCourseDialog'
 import { PAGE_SIZE_OPTIONS, fullName, initialOf, maskCitizenId, tierOf, withAge } from './customerUtils'
 
 // useQuery needs stable fetchers, so the id goes in params
 const fetchCustomer = ({ id }) => customerApi.getById(id)
 const fetchTierChanges = ({ id }) => customerApi.getTierChanges(id)
+const fetchCourses = ({ id }) => serviceUsageApi.getCustomerCourses(id)
+const fetchUsages = ({ id, ...params }) => serviceUsageApi.getCustomerUsages(id, params)
 
 function CustomerDetailPage() {
   const { id } = useParams()
   const { user } = useAuth()
   const isAdmin = user.role === 'admin'
-  const [tab, setTab] = useState('orders')
+  const [tab, setTab] = useState('courses')
   const [orderPage, setOrderPage] = useState(1)
   const [orderPageSize, setOrderPageSize] = useState(PAGE_SIZE_OPTIONS[0])
   const [editing, setEditing] = useState(false)
   const [changingTier, setChangingTier] = useState(false)
   // Bumped after a tier change so the history tab refetches too
   const [tierRefresh, setTierRefresh] = useState(0)
+  const [usagePage, setUsagePage] = useState(1)
+  const [usagePageSize, setUsagePageSize] = useState(PAGE_SIZE_OPTIONS[0])
+  const [usingCourse, setUsingCourse] = useState(null)
+  // Bumped after a course is used so both course tabs refetch
+  const [usageRefresh, setUsageRefresh] = useState(0)
 
   const customerQuery = useQuery(fetchCustomer, { id })
   const orders = useQuery(orderApi.getAll, { customer_id: id, page: orderPage, page_size: orderPageSize })
   const tierChanges = useQuery(fetchTierChanges, { id }, { refreshKey: tierRefresh })
+  const courses = useQuery(fetchCourses, { id }, { refreshKey: usageRefresh })
+  const usages = useQuery(fetchUsages, { id, page: usagePage, page_size: usagePageSize }, { refreshKey: usageRefresh })
 
   if (customerQuery.error) {
     const notFound = readApiError(customerQuery.error).status === 404
@@ -75,6 +88,8 @@ function CustomerDetailPage() {
 
   const customer = customerQuery.data
   const tabs = [
+    { value: 'courses', label: 'คอร์ส', count: courses.data?.length },
+    { value: 'usages', label: 'ประวัติการใช้', count: usages.meta?.total },
     { value: 'orders', label: 'ประวัติการซื้อ', count: orders.meta?.total },
     { value: 'tiers', label: 'ประวัติระดับ', count: tierChanges.data?.length },
   ]
@@ -175,7 +190,25 @@ function CustomerDetailPage() {
         </div>
 
         <div role="tabpanel">
-          {tab === 'orders' ? (
+          {tab === 'courses' ? (
+            <TabBody query={courses} label="คอร์ส">
+              <CourseList courses={courses.data ?? []} isAdmin={isAdmin} onUse={setUsingCourse} />
+            </TabBody>
+          ) : tab === 'usages' ? (
+            <TabBody query={usages} label="ประวัติการใช้">
+              <UsageHistory
+                customerId={id}
+                usages={usages.data ?? []}
+                meta={usages.meta}
+                refreshKey={usageRefresh}
+                onPageChange={setUsagePage}
+                onPageSizeChange={(size) => {
+                  setUsagePageSize(size)
+                  setUsagePage(1)
+                }}
+              />
+            </TabBody>
+          ) : tab === 'orders' ? (
             <TabBody query={orders} label="ประวัติการซื้อ">
               {!isAdmin && <p className="mb-3 text-xs text-muted">แสดงเฉพาะบิลของสาขานี้</p>}
               <OrderHistory
@@ -204,6 +237,21 @@ function CustomerDetailPage() {
           onSaved={() => {
             setEditing(false)
             customerQuery.reload()
+          }}
+        />
+      )}
+
+      {usingCourse && (
+        <UseCourseDialog
+          course={usingCourse}
+          onClose={({ hadError }) => {
+            setUsingCourse(null)
+            // A failed or unanswered request may still have been saved: reload courses and history
+            if (hadError) setUsageRefresh((value) => value + 1)
+          }}
+          onUsed={() => {
+            setUsingCourse(null)
+            setUsageRefresh((value) => value + 1)
           }}
         />
       )}
@@ -247,7 +295,7 @@ function Info({ label, value }) {
   )
 }
 
-// Loading / error wrapper shared by both tabs
+// Loading / error wrapper shared by every tab
 function TabBody({ query, label, children }) {
   if (query.error) {
     return (

@@ -17,6 +17,7 @@ type courseRow struct {
 	OrderDate     time.Time
 	CourseID      *string
 	CourseName    string
+	ServiceComm   decimal.Decimal
 	TotalSession  int
 	Used          int
 	ExpiresAt     *time.Time
@@ -98,6 +99,7 @@ SELECT oi.id AS order_item_id,
        o.order_date,
        oi.course_id,
        COALESCE(c.name, '') AS course_name,
+       COALESCE(c.service_comm, 0) AS service_comm,
        COALESCE(oi.total_session, 0) AS total_session,
        COALESCE(u.used, 0) AS used,
        oi.expires_at,
